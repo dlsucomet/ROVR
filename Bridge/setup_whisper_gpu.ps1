@@ -2,7 +2,10 @@
 # Sets up speech to text on this PC's NVIDIA GPU for the bridge, once per PC:
 #   1. whisper.cpp's CUDA build into Bridge\whisper\cuda-12.4\ (about 650 MB from GitHub), unless a CUDA
 #      build is already there;
-#   2. the small.en model, Bridge\whisper\ggml-small.en.bin (about 470 MB from Hugging Face), unless it's there;
+#   2. the models from Hugging Face, unless they're there: large-v3-turbo, Bridge\whisper\ggml-large-v3-turbo.bin
+#      (about 1.6 GB; the bridge's default with a GPU, the most accurate in the voice test at about 0.3 s a
+#      sentence), and small.en, Bridge\whisper\ggml-small.en.bin (about 470 MB; faster, to fall back to with
+#      run_bridge.bat --whisper-model ggml-small.en.bin);
 #   3. a warm-up: starts the Whisper server on a spare port and transcribes a short test sentence (made with
 #      Windows' own text to speech), twice.
 # The warm-up matters on RTX 50-series cards: the CUDA 12.4 build has no kernels made for them, so the
@@ -15,9 +18,13 @@ $ProgressPreference = "SilentlyContinue"   # Invoke-WebRequest is many times fas
 $bridge = $PSScriptRoot
 $dir = Join-Path $bridge "whisper"
 $cuda = Join-Path $dir "cuda-12.4"
-$model = Join-Path $dir "ggml-small.en.bin"
+$models = @(
+    @{ Name = "large-v3-turbo"; File = (Join-Path $dir "ggml-large-v3-turbo.bin"); Size = "1.6 GB"; Min = 1500MB },
+    @{ Name = "small.en"; File = (Join-Path $dir "ggml-small.en.bin"); Size = "470 MB"; Min = 400MB }
+)
+$model = $models[0].File   # warmed up below: the one the bridge uses
 $zipUrl = "https://github.com/ggml-org/whisper.cpp/releases/download/b5454/whisper-bin-win-cuda-12.4.0-x64.zip"
-$modelUrl = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.en.bin"
+$modelUrl = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/"
 $port = 8799
 
 function Say($text, $colour = "Gray") { Write-Host $text -ForegroundColor $colour }
@@ -51,12 +58,14 @@ if ($server) {
     if (-not $server) { throw "No whisper-server.exe in the CUDA build" }
 }
 
-# ---- 2. the model
-if ((Test-Path $model) -and (Get-Item $model).Length -gt 400MB) {
-    Say "Model: already there ($model)"
-} else {
-    Say "Downloading the small.en model (about 470 MB)..."
-    Invoke-WebRequest -Uri $modelUrl -OutFile $model -UseBasicParsing
+# ---- 2. the models
+foreach ($m in $models) {
+    if ((Test-Path $m.File) -and (Get-Item $m.File).Length -gt $m.Min) {
+        Say "Model $($m.Name): already there ($($m.File))"
+    } else {
+        Say "Downloading the $($m.Name) model (about $($m.Size))..."
+        Invoke-WebRequest -Uri ($modelUrl + (Split-Path $m.File -Leaf)) -OutFile $m.File -UseBasicParsing
+    }
 }
 
 # ---- 3. the warm-up
@@ -103,9 +112,9 @@ try {
 
 Say ""
 if ($onGpu) {
-    Say "Done. The bridge will use the CUDA build and small.en: start it as usual (run_bridge.bat); it should say" "Green"
-    Say "  Speech to text: whisper.cpp on this PC, model ggml-small.en.bin, on the GPU (...)" "Green"
-    Say "and the control page says the same. The second transcription above is what a sentence takes now." "Green"
+    Say "Done. The bridge will use the CUDA build and large-v3-turbo: start it as usual (run_bridge.bat); it should say" "Green"
+    Say "  Speech to text: whisper.cpp on this PC, model ggml-large-v3-turbo.bin, on the GPU (...)" "Green"
+    Say "and the control page says the same. The second transcription above is one pass; a sentence takes two (plain, then with the object names)." "Green"
 } else {
     Say "Done, but Whisper is on the CPU: check the NVIDIA driver (CUDA 12.4 needs driver 551 or newer), then run this again." "Yellow"
 }

@@ -5,10 +5,11 @@
 
 - Passes every /api/... request on to Ollama unchanged and returns Ollama's answer.
 - Turns speech into text on this PC (POST /transcribe, a WAV file): Whisper on the Quest's CPU takes
-  14-17 s per sentence, whisper.cpp on a PC's CPU about 0.5 s, on an NVIDIA GPU under 0.1 s. It uses
-  Bridge/whisper/ggml-small.en.bin when that's there (more accurate), else the headset's own model
-  (Assets/StreamingAssets/ggml-base.bin). With each sentence the headset sends the world's object
-  names, given to Whisper as a prompt. The audio is not saved, only the text.
+  14-17 s per sentence, whisper.cpp on a PC's CPU about 0.5 s, on an NVIDIA GPU about 0.3 s with the
+  large-v3-turbo model. It uses the most accurate model in Bridge/whisper/: ggml-large-v3-turbo.bin with
+  a GPU build, else ggml-small.en.bin, else the headset's own model (Assets/StreamingAssets/ggml-base.bin).
+  With each sentence the headset sends the world's object names, given to Whisper as a prompt. The
+  audio is not saved, only the text.
 - Prints each voice command live: what was heard, what is in view, the model's reply and how
   long it took. Also accepts plain log lines on POST /log (buttons, teleports, ...).
 - Runs the study session with the operator's control page at http://127.0.0.1:8765/control (this
@@ -34,9 +35,10 @@ one. Only local-network addresses are let in (not the internet, not VPNs such as
 Speech to text needs whisper.cpp's server program, which isn't in git. From
 https://github.com/ggml-org/whisper.cpp/releases, unzip into Bridge/whisper/ the CUDA build
 (whisper-bin-win-cuda-12.4.0-x64.zip; it runs on RTX 50-series cards too) for an NVIDIA GPU, or
-whisper-bin-x64.zip for the CPU, and put ggml-small.en.bin there from
-https://huggingface.co/ggerganov/whisper.cpp. The control page says which model runs and whether on the
-GPU. Without the server the bridge still runs, and the headset transcribes by itself (slowly).
+whisper-bin-x64.zip for the CPU, and put ggml-large-v3-turbo.bin (GPU) and ggml-small.en.bin there from
+https://huggingface.co/ggerganov/whisper.cpp (Bridge/setup_whisper_gpu.bat does all that). The control
+page says which model runs and whether on the GPU. Without the server the bridge still runs, and the
+headset transcribes by itself (slowly).
 
 Ollama and the Whisper server stay on 127.0.0.1: only the bridge's port is ever reachable from the headset.
 """
@@ -146,6 +148,7 @@ class Whisper:
     device = ""      # where it runs: "GPU (NVIDIA GeForce RTX 5070)", "CPU", or "" when not known
     on_gpu = None    # True / False once known from the server's start-up output; None = not known
     warming = False  # True until the warm-up (warm_up_whisper) is done: the headset is told to wait
+    beam = None      # beam size for every pass (--whisper-beam); None = greedy, whisper.cpp's default
     warm_seconds = None  # how long the warm-up took
 
 
@@ -178,10 +181,27 @@ def warm_up_whisper():
         Whisper.warming = False
 
 
-# The model: small.en in Bridge/whisper/ when it's there (more accurate; on a GPU still well under 0.1 s a
-# sentence), else the headset's own base model.
+# The model, the most accurate one there: large-v3-turbo with a GPU build, else small.en, else the headset's
+# own base model. Measured on a researcher's voice test (50 phrases, Bridge/tools/voicetest_eval.py) on an
+# RTX 5070: words wrong in the 40 commands 0.6% turbo, 2.4% small.en, 5.5% base; a sentence (both passes)
+# 0.27 s, 0.10 s, 0.06 s; a sentence-so-far piece with word timings 0.26 s turbo, 0.07 s small.en. small.en
+# heard "step to the right" as "stop at the right" (a halt). Beam search (--whisper-beam 5) gained nothing
+# on any of them. On a CPU turbo would take seconds, so it's only the default with a GPU build.
+TURBO_MODEL = os.path.join(HERE, "whisper", "ggml-large-v3-turbo.bin")
 SMALL_MODEL = os.path.join(HERE, "whisper", "ggml-small.en.bin")
 BASE_MODEL = os.path.join(PROJECT, "Assets", "StreamingAssets", "ggml-base.bin")
+
+
+def whisper_model(explicit, exe):
+    """The model file: --whisper-model (a path, or a file name in Bridge/whisper/), else the default above."""
+    if explicit:
+        here = os.path.join(HERE, "whisper", explicit)
+        return os.path.abspath(here if not os.path.isfile(explicit) and os.path.isfile(here) else explicit)
+    gpu_build = any(f.startswith("ggml-cuda") for f in os.listdir(os.path.dirname(exe)))
+    for model in ([TURBO_MODEL] if gpu_build else []) + [SMALL_MODEL]:
+        if os.path.isfile(model):
+            return model
+    return BASE_MODEL
 
 
 def find_whisper_server(explicit):
@@ -233,7 +253,7 @@ def start_whisper(args, logs, stamp):
     if not exe:
         Whisper.why_not = "whisper.cpp's server isn't installed (unzip whisper-bin-x64.zip into Bridge/whisper/)"
         return None
-    model = os.path.abspath(args.whisper_model or (SMALL_MODEL if os.path.isfile(SMALL_MODEL) else BASE_MODEL))
+    model = whisper_model(args.whisper_model, exe)
     Whisper.model = os.path.basename(model)
     if not os.path.isfile(model) or os.path.getsize(model) < 1_000_000:
         # A clone without Git LFS has a small text file in place of the model.
@@ -301,6 +321,8 @@ def whisper_pass(wav_bytes, prompt="", timeout=30, words=False):
         fields["no_timestamps"] = "false"
         fields["token_timestamps"] = "true"
         fields["split_on_word"] = "true"
+    if Whisper.beam:
+        fields["beam_size"] = str(Whisper.beam)
     if prompt:
         fields["prompt"] = prompt
     form, content_type = multipart(fields, "file", "speech.wav", wav_bytes, "audio/wav")
@@ -975,15 +997,20 @@ def main():
     parser.add_argument("--ollama", default="http://127.0.0.1:11434", help="where Ollama is")
     parser.add_argument("--whisper", help="whisper.cpp's whisper-server program (default: looks in Bridge/whisper/)")
     parser.add_argument("--whisper-model",
-                        help="the Whisper model (default: Bridge/whisper/ggml-small.en.bin when it's there, "
-                             "else the headset's own ggml-base.bin)")
+                        help="the Whisper model, a path or a file name in Bridge/whisper/ (default: "
+                             "ggml-large-v3-turbo.bin there with a GPU build, else ggml-small.en.bin there, else the "
+                             "headset's own ggml-base.bin)")
     parser.add_argument("--whisper-port", type=int, default=8766, help="the Whisper server's port, on 127.0.0.1 only")
+    parser.add_argument("--whisper-beam", type=int, default=0,
+                        help="beam size for Whisper (e.g. 5: tries several readings, a little slower; it gained "
+                             "nothing in the voice test); 0 = greedy")
     parser.add_argument("--no-whisper", action="store_true", help="no speech to text here: the headset transcribes by itself")
     args = parser.parse_args()
     if args.host is None:
         args.host = "0.0.0.0" if args.wifi else "127.0.0.1"
 
     Bridge.ollama = args.ollama.rstrip("/")
+    Whisper.beam = args.whisper_beam or None
 
     logs = os.path.join(HERE, "logs")
     os.makedirs(logs, exist_ok=True)
