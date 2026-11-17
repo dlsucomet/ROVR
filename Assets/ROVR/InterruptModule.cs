@@ -83,6 +83,19 @@ namespace ROVR
             return StartsWithAny(rest, CommandStarts) || QuickCommands.TryParse(rest) != null;
         }
 
+        // How many words the leading halt phrase has ("stop" 1, "hold on" 2, "no wait" 2), or 0 when the
+        // utterance doesn't start with one. For cutting the audio right after it (VRControlPanel).
+        public static int LeadWordCount(string utterance)
+        {
+            string t = Normalize(utterance);
+            if (t.Length == 0) return 0;
+            foreach (var lead in CorrectingLeads)
+                if (StartsWithWord(t, lead)) return lead.Split(' ').Length;
+            foreach (var lead in HaltLeads)
+                if (StartsWithWord(t, lead)) return lead.Split(' ').Length;
+            return 0;
+        }
+
         static string Normalize(string s)
         {
             if (string.IsNullOrWhiteSpace(s)) return string.Empty;

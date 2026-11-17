@@ -95,15 +95,33 @@ namespace ROVR
         class Reply
         {
             public string text;
+            public Word[] words;
         }
+
+        // A word Whisper heard and when, in seconds from the start of the audio sent.
+        [Serializable]
+        public class Word
+        {
+            public string word;
+            public float start;
+            public float end;
+        }
+
+        // The words of the last transcription, with their timings, when they were asked for (words: true);
+        // else null. Transcriptions run one at a time (VRControlPanel's queue), so this belongs to the last one.
+        public Word[] LastWords { get; private set; }
 
         // Mono audio -> its text ("" if nothing was said), or null if the PC couldn't do it (then WhyNot
         // says why, and Ready stays false until the bridge answers again). isSentence: a finished sentence,
-        // which the bridge prints, rather than the sentence so far.
-        public async Task<string> TranscribeAsync(float[] audio, int sampleRate, bool isSentence)
+        // which the bridge prints, rather than the sentence so far. words: also each word's timing (LastWords),
+        // so a leading "stop" can be cut off the audio where it ends.
+        public async Task<string> TranscribeAsync(float[] audio, int sampleRate, bool isSentence, bool words = false)
         {
+            LastWords = null;
             if (_url == null) return null;
-            using (var request = new UnityWebRequest(_url + (isSentence ? "?kind=sentence" : "?kind=partial"), "POST"))
+            string query = isSentence ? "?kind=sentence" : "?kind=partial";
+            if (words) query += "&words=1";
+            using (var request = new UnityWebRequest(_url + query, "POST"))
             {
                 request.uploadHandler = new UploadHandlerRaw(Wav(audio, sampleRate));
                 request.downloadHandler = new DownloadHandlerBuffer();
@@ -120,8 +138,12 @@ namespace ROVR
                 {
                     try
                     {
-                        string text = JsonUtility.FromJson<Reply>(reply)?.text;
-                        if (text != null) return text;
+                        var parsed = JsonUtility.FromJson<Reply>(reply);
+                        if (parsed?.text != null)
+                        {
+                            if (words) LastWords = parsed.words;
+                            return parsed.text;
+                        }
                     }
                     catch (ArgumentException) { }
                     Fail("the bridge's answer wasn't understood: " + Short(reply));

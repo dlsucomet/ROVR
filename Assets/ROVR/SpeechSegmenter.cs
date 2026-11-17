@@ -104,6 +104,26 @@ namespace ROVR
             return false;
         }
 
+        // A halt word ("stop") was heard at the start of the sentence in progress and acted on: everything up to
+        // `seconds` from the sentence's start (the halt word, from Whisper's word timings) is dropped, and the
+        // rest is kept as the start of a new sentence, so "Stop. Turn right." gives "turn right" a sentence of
+        // its own instead of Whisper merging the two into "stop turning right". With nothing said after the
+        // cut, it's just the end of the sentence.
+        public void SplitAt(float seconds)
+        {
+            int cut = (int)Math.Round(seconds / FrameSec);
+            if (!InSentence || cut >= sentence.Count || silenceFrames >= sentence.Count - cut)
+            {
+                Reset();
+                return;
+            }
+            if (cut > 0) sentence.RemoveRange(0, cut);
+            SentenceNumber++;          // a new sentence: pieces of the old one no longer apply
+            VoicedFrames = sentence.Count - silenceFrames;
+            framesSincePartial = 0;
+            speechSincePartial = Math.Max(1, VoicedFrames); // hand the new sentence so far out soon
+        }
+
         // Ends the sentence in progress without handing it out: it was acted on at a pause (OnPause), so the
         // silence after it isn't a sentence, and what's said next is a new one.
         public void EndNow()

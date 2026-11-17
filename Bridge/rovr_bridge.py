@@ -290,14 +290,32 @@ def multipart(fields, file_field, file_name, file_bytes, file_type):
 
 def whisper_text(wav_bytes, prompt="", timeout=30):
     """One pass of the Whisper server over a WAV file: its text, stripped."""
-    fields = {"response_format": "json", "temperature": "0.0"}
+    return whisper_pass(wav_bytes, prompt, timeout)[0]
+
+
+def whisper_pass(wav_bytes, prompt="", timeout=30, words=False):
+    """One pass of the Whisper server: (text, words), words being [(word, start s, end s), ...] when asked
+    for (whisper.cpp's verbose_json with token timestamps), else []."""
+    fields = {"response_format": "verbose_json" if words else "json", "temperature": "0.0"}
+    if words:  # the server runs with -nt (no timestamps); word timings need them on for this request
+        fields["no_timestamps"] = "false"
+        fields["token_timestamps"] = "true"
+        fields["split_on_word"] = "true"
     if prompt:
         fields["prompt"] = prompt
     form, content_type = multipart(fields, "file", "speech.wav", wav_bytes, "audio/wav")
     request = urllib.request.Request(Whisper.url + "/inference", data=form, method="POST")
     request.add_header("Content-Type", content_type)
     with urllib.request.urlopen(request, timeout=timeout) as response:
-        return json.loads(response.read()).get("text", "").strip()
+        data = json.loads(response.read())
+    timed = []
+    if words:
+        for seg in data.get("segments", []):
+            for w in seg.get("words", []):
+                word = str(w.get("word", "")).strip()
+                if word and not word.startswith("["):
+                    timed.append((word, float(w.get("start", 0)), float(w.get("end", 0))))
+    return str(data.get("text", "")).strip(), timed
 
 
 # What Whisper writes for noise or silence: a note in brackets ("[BLANK_AUDIO]", "(water running)",
@@ -701,7 +719,7 @@ class Bridge(BaseHTTPRequestHandler):
                 except (ValueError, TypeError):
                     self._reply(400, b"{}")
         elif self.path.split("?")[0] == "/transcribe":
-            self._transcribe(body, "kind=partial" not in self.path)
+            self._transcribe(body, "kind=partial" not in self.path, "words=1" in self.path)
         elif self.path.startswith("/api/"):
             self._forward(body)
         else:
@@ -734,7 +752,7 @@ class Bridge(BaseHTTPRequestHandler):
     # testing), so the sentence is first transcribed without it, and only when that found speech (not
     # "[BLANK_AUDIO]", "(water running)" or a stock phrase) is it transcribed again with the prompt. On a
     # GPU each pass takes well under 0.1 s.
-    def _transcribe(self, body, is_sentence):
+    def _transcribe(self, body, is_sentence, want_words=False):
         if Whisper.url is None or Whisper.warming:
             why = WARMING if Whisper.warming else (Whisper.why_not or "no speech to text on this PC")
             self._reply(503, json.dumps({"error": why}).encode())
@@ -742,8 +760,9 @@ class Bridge(BaseHTTPRequestHandler):
         audio_seconds = wav_seconds(body)
         prompt = " ".join((self.headers.get("X-ROVR-Prompt") or "").split())[:600] if is_sentence else ""
         started = time.perf_counter()
+        words = []
         try:
-            text = whisper_text(body)
+            text, words = whisper_pass(body, words=want_words)
             plain = text
             if prompt and is_speech(text):
                 text = whisper_text(body, prompt)
@@ -764,7 +783,11 @@ class Bridge(BaseHTTPRequestHandler):
             log("STT", f'{length} of speech -> "{short(text, 120)}"  {GREY}[{seconds:.2f} s on this PC]{RESET}{unprompted}', CYAN)
         elif seconds > SLOW_PARTIAL_SECONDS:
             log("STT", f'slow: {length} so far -> "{short(text, 80)}" took {seconds:.2f} s', YELLOW)
-        self._reply(200, json.dumps({"text": text, "seconds": round(seconds, 3)}).encode())
+        reply = {"text": text, "seconds": round(seconds, 3)}
+        if want_words:
+            # The sentence so far with each word's timing: a leading "stop" is cut off there (VRControlPanel).
+            reply["words"] = [{"word": w, "start": round(a, 2), "end": round(b, 2)} for w, a, b in words]
+        self._reply(200, json.dumps(reply).encode())
 
     # A line sent by the game: {"kind": "BUTTON", "details": "Maze"}
     def _log_line(self, body):

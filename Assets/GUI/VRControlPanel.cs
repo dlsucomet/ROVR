@@ -111,6 +111,9 @@ public class VRControlPanel : MonoBehaviour
     private float[] _pendingPartial; // the newest sentence-so-far waiting for Whisper
     private float[] _pendingPause;   // the sentence so far at an earlyEndSec pause, waiting for Whisper
     private int _pauseSentence, _pauseVoiced; // which sentence that pause was in, and its voiced frames then
+    private int _partialSentence = -1;        // which sentence the waiting so-far piece is of
+    private PCSpeechToText.Word[] _pieceWords; // the words (with timings) of the so-far piece being handled, or null
+    private int _pieceSentence = -1;          // and which sentence it was of
     private PCSpeechToText _pcSpeech; // null when transcribeOnPC is off
     private string _world;            // the world the player was last teleported to ("Plain"), for Whisper's prompt
     private BridgeLink _bridge;       // where the bridge is (cable or Wi-Fi); null when Bridge Url is empty
@@ -641,7 +644,11 @@ public class VRControlPanel : MonoBehaviour
             _pendingSentences.Enqueue(audio);
             _pendingPartial = null;
         }
-        else if (_pendingSentences.Count == 0) _pendingPartial = audio;
+        else if (_pendingSentences.Count == 0)
+        {
+            _pendingPartial = audio;
+            _partialSentence = _segmenter != null ? _segmenter.SentenceNumber : -1;
+        }
 
         if (!_transcribing) TranscribeQueued();
     }
@@ -658,6 +665,7 @@ public class VRControlPanel : MonoBehaviour
             bool isPause = !isSentence && _pendingPause != null;
             float[] audio = isSentence ? _pendingSentences.Dequeue() : isPause ? _pendingPause : _pendingPartial;
             int pauseSentence = _pauseSentence, pauseVoiced = _pauseVoiced;
+            int pieceSentence = isPause ? _pauseSentence : _partialSentence;
             if (isPause) { _pendingPause = null; _pendingPartial = null; } // the pause piece covers the partial too
             else if (!isSentence) _pendingPartial = null;
             int generation = _speechGeneration;
@@ -685,7 +693,7 @@ public class VRControlPanel : MonoBehaviour
             // On the PC when it can (fast); otherwise, or if it fails, here.
             if (_pcSpeech != null && _pcSpeech.Ready)
             {
-                text = await _pcSpeech.TranscribeAsync(padded, sampleRate, isSentence);
+                text = await _pcSpeech.TranscribeAsync(padded, sampleRate, isSentence, words: !isSentence);
                 if (this == null) return; // destroyed while waiting for the PC
                 if (text == null)
                     Record("WHISPER", $"The PC couldn't transcribe a {piece}, so it's done {LocalWhisper} ({_pcSpeech.WhyNot})");
@@ -736,8 +744,15 @@ public class VRControlPanel : MonoBehaviour
                 }
                 OnSentenceHeard(text, Seconds(audio), whisperSeconds, where);
             }
-            else if (isPause) OnPauseHeard(text, pauseSentence, pauseVoiced, Seconds(audio), whisperSeconds, where);
-            else OnPartialHeard(text);
+            else
+            {
+                // Its words and timings, for cutting the audio after a leading "stop" (HaltFromVoice).
+                _pieceWords = where == "on the PC" && _pcSpeech != null ? _pcSpeech.LastWords : null;
+                _pieceSentence = pieceSentence;
+                if (isPause) OnPauseHeard(text, pauseSentence, pauseVoiced, Seconds(audio), whisperSeconds, where);
+                else OnPartialHeard(text);
+                _pieceWords = null;
+            }
         }
         _transcribing = false;
     }
@@ -1047,14 +1062,36 @@ public class VRControlPanel : MonoBehaviour
         _pendingSentences.Clear();
         _pendingPartial = null;
         _pendingPause = null;
-        _segmenter?.Reset();
-        _speechStarted = false;
+        // A new sentence starts right after the halt word: with Whisper's word timings (on the PC) the audio
+        // is cut where "stop" ends and what follows it is kept as the next sentence, so "Stop. Turn right."
+        // is a stop and then "turn right", never "stop turning right". Without them, the sentence is dropped.
+        float cut = HaltWordEnd(_pieceWords);
+        bool split = cut > 0f && _segmenter != null && _segmenter.InSentence && _segmenter.SentenceNumber == _pieceSentence;
+        if (split) _segmenter.SplitAt(cut + 0.05f);
+        else _segmenter?.Reset();
+        _speechStarted = split && _segmenter.InSentence;
         _cutByMute = false;
         _router?.EndSentence();
-        Record("HALT", "Halt word heard while speaking: stopping, and the sentence ends here");
+        Record("HALT", split
+            ? $"Halt word heard while speaking: stopping; the audio after it ({cut:F2} s in) starts a new sentence"
+            : "Halt word heard while speaking: stopping, and the sentence ends here");
         _session?.Note("halt", "", "halt word while speaking", "stopped");
         _resolver.HaltNow();
         SetOutputFeedback("Stopped", true);
+    }
+
+    // Seconds into the piece where its leading halt phrase ends ("stop", "hold on"), from Whisper's word
+    // timings, or -1 when there are none or the piece doesn't start with one.
+    private static float HaltWordEnd(PCSpeechToText.Word[] words)
+    {
+        if (words == null || words.Length == 0) return -1f;
+        var spoken = new System.Collections.Generic.List<PCSpeechToText.Word>();
+        foreach (var w in words)
+            if (w != null && !string.IsNullOrEmpty(w.word) && System.Array.Exists(w.word.ToCharArray(), char.IsLetter)) spoken.Add(w);
+        var text = new System.Text.StringBuilder();
+        foreach (var w in spoken) text.Append(w.word).Append(' ');
+        int lead = InterruptModule.LeadWordCount(text.ToString());
+        return lead > 0 && lead <= spoken.Count ? spoken[lead - 1].end : -1f;
     }
 
     private void SubmitToLLM(string sentence)
