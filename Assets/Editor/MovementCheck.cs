@@ -20,10 +20,18 @@
 //   - a bare "left" turns (not a sidestep); "10 degrees to the left" turns 10 degrees, not 90;
 //   - "turn around more" after a small turn is a small turn more, not 180;
 //   - Whisper's prompt: the House's object names.
+// And, since the first headset test:
+//   - after a leading "stop", the audio is cut where it ends and the rest is a new sentence (SpeechSegmenter.SplitAt,
+//     the halt word's end from Whisper's word timings);
+//   - which sentences might be talk to people, and so get the LLM's "for ROVR?" question;
+//   - the voice test shows its phrase and moves nothing;
+//   - the practice area: "go to the tree" goes round the rock; "on my right" in answer to "where is it?" turns to
+//     find the tree, then goes to it.
 // Results: the Console, and Logs/MovementCheck/results.txt. RunBatch quits with 0 if everything passed, 1 if not.
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using ROVR;
 using UnityEditor;
 using UnityEditor.SceneManagement;
@@ -217,6 +225,43 @@ public static class MovementCheck
         Check(prompt.Contains("bookshelf") && prompt.Contains("TV") && prompt.EndsWith(".") && !prompt.ToLowerInvariant().Contains("turn"),
               "the House's Whisper prompt lists its objects: \"" + prompt + "\"");
 
+        // ---- After a leading "stop": cut where it ends, the rest a new sentence
+        Check(InterruptModule.LeadWordCount("Stop. Turn right.") == 1 && InterruptModule.LeadWordCount("hold on, go left") == 2
+              && InterruptModule.LeadWordCount("turn left") == 0, "the halt phrase's length in words (stop 1, hold on 2, none 0)");
+        var haltEnd = typeof(VRControlPanel).GetMethod("HaltWordEnd", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+        float stopEnd = (float)haltEnd.Invoke(null, new object[] { new[] { W(" Stop", 0.12f, 0.46f), W(".", 1f, 1.24f), W(" Turn", 1.5f, 1.57f), W(" right", 1.57f, 2f) } });
+        float holdEnd = (float)haltEnd.Invoke(null, new object[] { new[] { W(" Hold", 0.1f, 0.3f), W(" on", 0.3f, 0.52f), W(" go", 0.9f, 1.1f) } });
+        float noneEnd = (float)haltEnd.Invoke(null, new object[] { new[] { W(" Turn", 0.1f, 0.4f), W(" left", 0.4f, 0.7f) } });
+        Check(Mathf.Approximately(stopEnd, 0.46f) && Mathf.Approximately(holdEnd, 0.52f) && noneEnd < 0f,
+              $"where the halt word ends, from Whisper's word timings (stop {stopEnd:F2} s, hold on {holdEnd:F2} s, none {noneEnd:F2})");
+        seg = new SpeechSegmenter(16000) { DeadAirSec = 1.5f, EarlyEndSec = 0f };
+        float sentenceSeconds = -1f; clock = 0f;
+        seg.OnSentence += a => sentenceSeconds = a.Length / 16000f;
+        Feed(seg, 1.2f, 0f, ref clock);
+        Feed(seg, 0.5f, 0.2f, ref clock);   // "stop"
+        Feed(seg, 0.3f, 0f, ref clock);
+        Feed(seg, 0.3f, 0.2f, ref clock);   // "turn ri..."
+        int sentenceBefore = seg.SentenceNumber;
+        seg.SplitAt(1.0f);                  // the halt word heard: cut after it (pre-roll 0.3 s + 0.5 s + a little)
+        Feed(seg, 0.5f, 0.2f, ref clock);   // "...ght"
+        Feed(seg, 2f, 0f, ref clock);
+        Check(seg.SentenceNumber == sentenceBefore + 1 && sentenceSeconds > 0.8f && sentenceSeconds < 1.6f,
+              $"split at the halt word: what follows is a sentence of its own ({sentenceSeconds:F1} s of audio, not the whole 2.4 s)");
+        seg = new SpeechSegmenter(16000) { DeadAirSec = 1.5f, EarlyEndSec = 0f };
+        Feed(seg, 1.2f, 0f, ref clock);
+        Feed(seg, 0.5f, 0.2f, ref clock);   // just "stop"
+        Feed(seg, 0.4f, 0f, ref clock);
+        seg.SplitAt(0.85f);
+        Check(!seg.InSentence, "nothing said after the halt word: the sentence just ends");
+
+        // ---- Which sentences get the LLM's "for ROVR?" question
+        foreach (var said in new[] { "Should I go to the kitchen now?", "Is this the right way?", "I think I'm getting the hang of it.",
+                                     "Haha, that was weird.", "How many are left?", "Wait, am I supposed to touch it?" })
+            Check(SideTalk.MightBeTalk(said), $"\"{said}\" might be talk: the LLM is asked");
+        foreach (var said in new[] { "Can you turn left?", "Go to the tree.", "Turn left.", "That one.", "Faster.", "Take me to the door.",
+                                     "Move forward until you reach the wall." })
+            Check(!SideTalk.MightBeTalk(said), $"\"{said}\" is a command: no extra question");
+
         CommandOutcome? last = null;
         var outcomes = new List<CommandOutcome>();
         nav.OnCommandFinished += (c, o) => { last = o; outcomes.Add(o); };
@@ -407,5 +452,54 @@ public static class MovementCheck
               $"\"go through the door\" ends in the hall, past the doorway ({last}, {HouseRooms.RoomAt(body.position)}, x {inHouse.x:F2})");
         Check(Mathf.Abs(Mathf.DeltaAngle(house.eulerAngles.y + 90f, Yaw(head))) < 15f, $"facing on ({Mathf.DeltaAngle(house.eulerAngles.y + 90f, Yaw(head)):F0} degrees off)");
         Check(gravity.IsGrounded, "still on the floor at the end");
+
+        // ---- The voice test: the phrase shows, nothing moves
+        var session = panel.GetComponent<StudySession>();
+        session.Run(new StudySession.Command { kind = "voicetest", code = "go to the bookshelf", condition = "50", sequence = 3 });
+        yield return 0.2f;
+        Check(panel.InVoiceTest && session.Banner.Shown && session.Banner.Text.Contains("go to the bookshelf") && session.Banner.Text.Contains("3 of 50"),
+              "the voice test shows its phrase: " + session.Banner.Text);
+        Vector3 testAt = body.position;
+        typeof(VRControlPanel).GetMethod("OnSentenceHeard", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+            .Invoke(panel, new object[] { "Move forward.", 1.2f, 0.1f, "in a test" });
+        yield return 1f;
+        Check(!nav.IsBusy && Flat(body.position - testAt).magnitude < 0.05f, "and a sentence said during it moves nothing");
+        session.Run(new StudySession.Command { kind = "voicetest_end" });
+        yield return 0.2f;
+        Check(!panel.InVoiceTest && !session.Banner.Shown, "the voice test ends");
+
+        // ---- The practice area: round the rock to the tree
+        panel.GoToWorld("Practice", "movement check");
+        yield return 1.5f;
+        var practice = panel.StartOf("Practice").root;
+        var tree = practice.GetComponentsInChildren<SceneLabel>().First(l => l.label == "tree").transform;
+        detoured = null;
+        Vector3 nearRock = new Vector3(1.86f, 0f, 6.54f); // the rock (3.5, 8) is straight between here and the tree (8, 12)
+        panel.PlaceAt(practice.TransformPoint(nearRock), practice.eulerAngles.y + 48.4f, "Practice", "movement check");
+        yield return 1f;
+        nav.Execute(new NavigationCommand { steps = new[] { new NavigationStep { action = ActionType.Move, direction = DirectionType.Forward, condition = "tree", until = UntilType.Reach } } });
+        for (int i = 0; i < 600 && (nav.IsBusy || i == 0); i++) yield return 0.05f;
+        float toTree = Flat(FOVMetadataGrounding.CenterOf(tree) - body.position).magnitude;
+        Check(detoured != null && last == CommandOutcome.Completed && toTree < 3f,
+              $"\"go to the tree\" with the rock in the way goes round it ({detoured ?? "no detour"}, {last}, {toTree:F1} m from the tree)");
+
+        // ---- "Where is it?" answered "on my right": turn to find it, then go
+        panel.PlaceAt(practice.TransformPoint(new Vector3(8f, 0f, 3f)), practice.eulerAngles.y + 270f, "Practice", "movement check");
+        yield return 1f;
+        var proceed = typeof(SemanticIntentResolver).GetMethod("Proceed", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        string asked = null;
+        System.Action<string> onAsk = q => asked = q;
+        resolver.OnClarificationNeeded += onAsk;
+        proceed.Invoke(resolver, new object[] { new NavigationCommand { steps = new[] { new NavigationStep { action = ActionType.Move, direction = DirectionType.Forward, condition = "tree", until = UntilType.Reach } } },
+                                                new List<GroundedObject>(), "go to the tree" });
+        yield return 0.2f;
+        resolver.OnClarificationNeeded -= onAsk;
+        Check(asked != null && asked.StartsWith("I don't see"), "facing away from the tree, \"go to the tree\" asks where it is (" + asked + ")");
+        resolver.SubmitUtterance("on my right");
+        for (int i = 0; i < 600 && (nav.IsBusy || i < 2); i++) yield return 0.05f;
+        toTree = Flat(FOVMetadataGrounding.CenterOf(tree) - body.position).magnitude;
+        Check(last == CommandOutcome.Completed && toTree < 3f, $"\"on my right\" turns right to find it and goes to it ({last}, {toTree:F1} m from the tree)");
     }
+
+    static PCSpeechToText.Word W(string word, float start, float end) => new PCSpeechToText.Word { word = word, start = start, end = end };
 }
