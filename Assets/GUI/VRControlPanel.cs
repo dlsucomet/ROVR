@@ -764,6 +764,7 @@ public class VRControlPanel : MonoBehaviour
     private void OnPauseHeard(string text, int sentenceNumber, int voicedFrames, float speechSeconds, float whisperSeconds, string where)
     {
         OnPartialHeard(text); // the live caption and the halt check, as for any piece of the sentence
+        if (InVoiceTest) return; // the voice test records whole sentences
         if (_segmenter == null || !_segmenter.InSentence || _segmenter.SentenceNumber != sentenceNumber
             || _segmenter.VoicedFrames != voicedFrames)
             return; // they carried on speaking, or the sentence already ended: the whole sentence decides
@@ -815,7 +816,7 @@ public class VRControlPanel : MonoBehaviour
         if (soFar != null && subtitlesText != null) subtitlesText.text = soFar.ToLower() + " ...";
         if (transcriptPartials && soFar != null) Record("SO FAR", soFar.ToLower() + " ...");
 
-        if (useLLM && _router != null) _router.OnPartial(text);
+        if (useLLM && _router != null && !InVoiceTest) _router.OnPartial(text);
     }
 
     // A finished sentence (it ended with deadAirSec of silence).
@@ -844,6 +845,14 @@ public class VRControlPanel : MonoBehaviour
 
         // What was finished off by muting turned out to be nothing (silence, "uh"): don't leave "still working" up.
         if (spokenText == null && outputText != null && outputText.text == StillWorking) ClearUI();
+
+        // The voice test only records: the bridge saved the audio, nothing is done with it here.
+        if (InVoiceTest)
+        {
+            if (spokenText != null) SetOutputFeedback("Heard: " + spokenText, Color.white);
+            _router?.OnFinal(string.Empty);
+            return;
+        }
 
         if (useLLM)
         {
@@ -1153,6 +1162,31 @@ public class VRControlPanel : MonoBehaviour
     {
         Record("POINTER", "On the " + name);
         _session?.Note("pointer", name, "", "");
+    }
+
+    // ---------- The voice test (the control page; researchers only, never with a participant) ----------
+    // The headset shows the phrase to say and moves nothing: each finished sentence's audio goes to the bridge
+    // labelled with the phrase's number (PCSpeechToText.VoiceTestIndex), which saves it and sends the next one.
+    private int _voiceTest = -1;
+    public bool InVoiceTest => _voiceTest > 0;
+
+    public void ShowVoiceTest(int index, int count, string phrase)
+    {
+        _voiceTest = index;
+        if (_pcSpeech != null) _pcSpeech.VoiceTestIndex = index;
+        if (_resolver != null) _resolver.HaltNow(true);
+        _session?.Practice?.Hide(); // it sits where the phrase shows
+        _session?.Banner?.ShowText($"Voice test: say \"{phrase}\"   ({index} of {count})");
+        Record("VOICE", $"Voice test {index} of {count}: \"{phrase}\"");
+    }
+
+    public void EndVoiceTest()
+    {
+        _voiceTest = -1;
+        if (_pcSpeech != null) _pcSpeech.VoiceTestIndex = -1;
+        _session?.Banner?.Hide();
+        SetOutputFeedback("Voice test done. Thank you!", Color.white);
+        Record("VOICE", "Voice test ended");
     }
 
     // On the way to an object, something was in the way and ROVR goes round it.

@@ -407,6 +407,98 @@ def command(kind, code="", condition="", sequence=0):
     return c
 
 
+# ---- the voice test (researchers only, never with a participant) ---------------------------
+# The control page's Voice test: the headset shows one phrase at a time ("Say: go to the bookshelf"), moves
+# nothing, and sends each finished sentence's audio labelled with the phrase's number (X-ROVR-VoiceTest); it is
+# saved in Bridge/logs/voicetest/<date_time>/ (git-ignored) with the phrase and what Whisper heard, and the
+# next phrase goes out. Bridge/tools/voicetest_eval.py then compares Whisper setups on the recordings.
+VOICE_TEST_PHRASES = [
+    ("command", "move forward"), ("command", "stop"), ("command", "turn left"), ("command", "turn right 45 degrees"),
+    ("command", "turn around"), ("command", "take two steps forward"), ("command", "take three steps back"),
+    ("command", "step left"), ("command", "step to the right"), ("command", "go to the tree"), ("command", "go to the pond"),
+    ("command", "go to the big rock on the left"), ("command", "go to the bookshelf"), ("command", "go to the fridge in the kitchen"),
+    ("command", "go to the armchair"), ("command", "go to the sofa"), ("command", "go to the TV"),
+    ("command", "go to the dining table"), ("command", "go to the bed"), ("command", "go to the desk"),
+    ("command", "go to the stove"), ("command", "go to the kitchen island"), ("command", "go to the nightstand"),
+    ("command", "go to the wardrobe"), ("command", "go to the coffee table"), ("command", "go through the door"),
+    ("command", "get me out of this room"), ("command", "go to the yellow marker"), ("command", "go to the red flag"),
+    ("command", "turn left when you see the blue lamp"), ("command", "move forward until you reach the wall"),
+    ("command", "turn right 90 degrees and move forward"), ("command", "move back a little"), ("command", "turn left a little"),
+    ("command", "a bit more"), ("command", "faster"), ("command", "slower"), ("command", "go back"),
+    ("command", "ten degrees to the left"), ("command", "stop, turn right"),
+    ("talk", "should I go to the kitchen next?"), ("talk", "is this the right way?"), ("talk", "how many objectives are left?"),
+    ("talk", "am I supposed to touch it?"), ("talk", "can I take a short break?"), ("talk", "wait, I can't see the marker anymore"),
+    ("talk", "haha, that was a weird turn"), ("talk", "do I need to go into every room?"),
+    ("talk", "I think I'm getting used to it"), ("talk", "sorry, can you repeat the task?"),
+]
+
+
+class VoiceTest:
+    lock = Lock()
+    active = False
+    index = 0          # 1-based: the phrase on show
+    folder = None
+    takes = {}         # index -> how many clips so far
+    last = ""          # what was heard last, for the control page
+
+
+def voice_test_show():
+    kind, phrase = VOICE_TEST_PHRASES[VoiceTest.index - 1]
+    command("voicetest", code=phrase, condition=str(len(VOICE_TEST_PHRASES)), sequence=VoiceTest.index)
+
+
+def voice_test_start():
+    with VoiceTest.lock:
+        VoiceTest.active, VoiceTest.index, VoiceTest.takes, VoiceTest.last = True, 1, {}, ""
+        VoiceTest.folder = os.path.join(Session.logs, "voicetest", datetime.datetime.now().strftime("%Y-%m-%d_%H-%M-%S"))
+        os.makedirs(VoiceTest.folder, exist_ok=True)
+        with open(os.path.join(VoiceTest.folder, "phrases.csv"), "w", encoding="utf-8", newline="") as f:
+            f.write("index,take,kind,expected,heard,seconds,file\n")
+    log("VOICE", f"voice test started: {len(VOICE_TEST_PHRASES)} phrases, saving to {VoiceTest.folder}", CYAN)
+    voice_test_show()
+
+
+def voice_test_stop():
+    with VoiceTest.lock:
+        was = VoiceTest.active
+        VoiceTest.active = False
+    if was:
+        command("voicetest_end")
+        log("VOICE", f"voice test stopped at phrase {VoiceTest.index} of {len(VOICE_TEST_PHRASES)}", CYAN)
+
+
+def voice_test_clip(index, wav, heard, seconds):
+    """A finished sentence from the headset during the voice test: saved, then the next phrase. A cough or a
+    breath (no speech in it) is neither saved nor counted."""
+    if not is_speech(heard):
+        return
+    with VoiceTest.lock:
+        if not VoiceTest.active or not (1 <= index <= len(VOICE_TEST_PHRASES)):
+            return
+        take = VoiceTest.takes.get(index, 0) + 1
+        VoiceTest.takes[index] = take
+        kind, expected = VOICE_TEST_PHRASES[index - 1]
+        name = f"{index:02d}-take{take}.wav"
+        with open(os.path.join(VoiceTest.folder, name), "wb") as f:
+            f.write(wav)
+        cells = [str(index), str(take), kind, expected, heard.replace('"', "'"), f"{seconds:.3f}", name]
+        with open(os.path.join(VoiceTest.folder, "phrases.csv"), "a", encoding="utf-8", newline="") as f:
+            f.write(",".join('"' + c + '"' if "," in c else c for c in cells) + "\n")
+        VoiceTest.last = heard
+        advance = index == VoiceTest.index
+        if advance:
+            VoiceTest.index += 1
+        done = VoiceTest.index > len(VOICE_TEST_PHRASES)
+        if done:
+            VoiceTest.active = False
+    log("VOICE", f'{index}/{len(VOICE_TEST_PHRASES)} take {take}: "{expected}" -> "{heard}"', CYAN)
+    if done:
+        command("voicetest_end")
+        log("VOICE", f"voice test done: the clips are in {VoiceTest.folder}", GREEN)
+    elif advance:
+        voice_test_show()
+
+
 def parse_command(text):
     """'id p007', 'assign trad 3', 'next'... -> queued, or an error message."""
     words = text.strip().lower().split()
@@ -536,6 +628,16 @@ CONTROL_PAGE = """<!doctype html>
   <p class="note">The clock starts at their first action in each world: first stick push, or when they start speaking (ROVR: they press A to unmute first). Objectives follow each other by themselves. After the last one the headset asks them to take it off for the questionnaires; press Next when they're back.</p>
 </section>
 
+<section><h2>Voice test (researchers only, never with a participant)</h2>
+  <p class="note">Records your own voice for comparing Whisper setups: the headset shows a phrase to say, moves nothing, and each sentence's audio is saved in Bridge/logs/voicetest/ with the phrase. Unmute in the headset first.</p>
+  <div class="row">
+    <button class="primary" onclick="send({kind:'voicetest_start'})">Start voice test</button>
+    <button onclick="send({kind:'voicetest_redo'})">Redo this phrase</button>
+    <button onclick="send({kind:'voicetest_stop'})">Stop</button>
+  </div>
+  <p class="note" id="voicetest"></p>
+</section>
+
 <section><h2>Saved world logs</h2>
   <ul id="saved"><li class="note">None yet this run. They go to Bridge/logs/study/.</li></ul>
   <p class="note" id="pending"></p>
@@ -573,6 +675,10 @@ async function refresh() {
     const s = state = r.state || {};
     document.getElementById('dot').className = 'dot' + (r.connected ? ' on' : '');
     document.getElementById('link').textContent = r.connected ? 'headset connected' : 'headset not connected';
+    const v = r.voicetest || {};
+    document.getElementById('voicetest').textContent = v.active
+      ? 'Phrase ' + v.index + ' of ' + v.count + ': "' + v.phrase + '"' + (v.last ? '   (last heard: "' + v.last + '")' : '')
+      : (v.folder ? 'Not running. Last recordings: ' + v.folder : 'Not running.');
     const t = r.stt || {}, stt = document.getElementById('stt');
     stt.textContent = t.ready && t.warming
       ? 'Speech to text: ' + t.model + ' warming up (the headset waits; the first time on a GPU this can take a few minutes)'
@@ -667,7 +773,10 @@ class Bridge(BaseHTTPRequestHandler):
                               "saved": list(Session.saved),
                               "stt": {"ready": Whisper.url is not None, "warming": Whisper.warming, "model": Whisper.model,
                                       "device": Whisper.device, "gpu": Whisper.on_gpu, "why_not": Whisper.why_not,
-                                      "warm_seconds": Whisper.warm_seconds}}
+                                      "warm_seconds": Whisper.warm_seconds},
+                              "voicetest": {"active": VoiceTest.active, "index": VoiceTest.index, "count": len(VOICE_TEST_PHRASES),
+                                            "phrase": VOICE_TEST_PHRASES[VoiceTest.index - 1][1] if 1 <= VoiceTest.index <= len(VOICE_TEST_PHRASES) else "",
+                                            "last": VoiceTest.last, "folder": VoiceTest.folder or ""}}
                 self._reply(200, json.dumps(status).encode())
         elif self.path == "/ping":
             # BridgeLink.cs checks with this that it found a ROVR bridge, and that it still answers.
@@ -715,6 +824,13 @@ class Bridge(BaseHTTPRequestHandler):
                             command("assign", condition=condition, sequence=sequence)
                     elif kind in ("next", "skip", "restart", "reset"):
                         command(kind)
+                    elif kind == "voicetest_start":
+                        voice_test_start()
+                    elif kind == "voicetest_redo":
+                        if VoiceTest.active:
+                            voice_test_show()
+                    elif kind == "voicetest_stop":
+                        voice_test_stop()
                     self._reply(200, b"{}")
                 except (ValueError, TypeError):
                     self._reply(400, b"{}")
@@ -783,6 +899,9 @@ class Bridge(BaseHTTPRequestHandler):
             log("STT", f'{length} of speech -> "{short(text, 120)}"  {GREY}[{seconds:.2f} s on this PC]{RESET}{unprompted}', CYAN)
         elif seconds > SLOW_PARTIAL_SECONDS:
             log("STT", f'slow: {length} so far -> "{short(text, 80)}" took {seconds:.2f} s', YELLOW)
+        test_index = self.headers.get("X-ROVR-VoiceTest")
+        if is_sentence and test_index and test_index.isdigit():
+            voice_test_clip(int(test_index), body, text, seconds)
         reply = {"text": text, "seconds": round(seconds, 3)}
         if want_words:
             # The sentence so far with each word's timing: a leading "stop" is cut off there (VRControlPanel).

@@ -414,6 +414,8 @@ public class StudySession : MonoBehaviour
             case "skip": Skip(); break;
             case "restart": Restart(); break;
             case "reset": ResetSession(); break;
+            case "voicetest": _panel.ShowVoiceTest(c.sequence, int.TryParse(c.condition, out int count) ? count : 0, c.code); break;
+            case "voicetest_end": _panel.EndVoiceTest(); break;
         }
     }
 

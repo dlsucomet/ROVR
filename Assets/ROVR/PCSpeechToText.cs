@@ -37,6 +37,10 @@ namespace ROVR
         // bridge gives them to Whisper as a prompt, so it hears "shelf" rather than "shell". Empty: none.
         public string Prompt { get; set; } = string.Empty;
 
+        // During the voice test (the control page; researchers only): the number of the phrase on show, sent
+        // with each finished sentence so the bridge saves its audio under it. -1: no voice test.
+        public int VoiceTestIndex { get; set; } = -1;
+
         // "http://127.0.0.1:8765", the bridge. A new address (cable <-> Wi-Fi) is asked right away.
         public void Connect(string bridgeUrl)
         {
@@ -127,6 +131,7 @@ namespace ROVR
                 request.downloadHandler = new DownloadHandlerBuffer();
                 request.SetRequestHeader("Content-Type", "audio/wav");
                 if (isSentence && !string.IsNullOrEmpty(Prompt)) request.SetRequestHeader("X-ROVR-Prompt", Prompt);
+                if (isSentence && VoiceTestIndex > 0) request.SetRequestHeader("X-ROVR-VoiceTest", VoiceTestIndex.ToString());
                 request.timeout = TimeoutSec;
 
                 var done = new TaskCompletionSource<bool>();

@@ -41,6 +41,14 @@ public class ObjectiveBanner : MonoBehaviour
         if (!Shown) StudyUI.Show(gameObject, true);
     }
 
+    // Any line instead of an objective (the voice test's "Say: ...").
+    public void ShowText(string text)
+    {
+        _text.text = text;
+        _flashUntil = -1f;
+        if (!Shown) StudyUI.Show(gameObject, true);
+    }
+
     public void Hide()
     {
         _flashUntil = -1f;
