@@ -1163,11 +1163,12 @@ public class VRControlPanel : MonoBehaviour
         _session?.Note("notice", "", line, "");
     }
 
-    // Side talk (SideTalk): logged, not acted on, and the panel's line stays as it was.
-    private void HandleIgnored(string sentence)
+    // Side talk (SideTalk), or talk to people (the LLM's for_rovr): logged, not acted on, and the panel's line
+    // stays as it was.
+    private void HandleIgnored(string sentence, string why)
     {
-        Record("IGNORED", $"\"{sentence}\": not a command, so not sent to the LLM");
-        _session?.Note("ignored", sentence.ToLowerInvariant(), "not a command", "ignored");
+        Record("IGNORED", $"\"{sentence}\": {why}, so nothing was done");
+        _session?.Note("ignored", sentence.ToLowerInvariant(), why, "ignored");
     }
 
     // How a command's movement ended: completed, halted, blocked or not found.

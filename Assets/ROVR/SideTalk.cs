@@ -81,6 +81,39 @@ namespace ROVR
             return false;
         }
 
+        // Whether a sentence that passed IsCommand might still be talk to people, and so is worth asking the LLM
+        // about (OllamaClient.RequestIsForRovr): a question about the task ("should I go to the kitchen now?",
+        // "is this the right way?"), a remark ("I think I'm getting it", "haha"), or a long sentence that doesn't
+        // start as a command. Requests to ROVR ("can you turn left?") and sentences that start with a command
+        // don't wait for the question.
+        public static bool MightBeTalk(string utterance)
+        {
+            string t = Words(utterance ?? "");
+            foreach (var lead in new[] { "wait ", "oh ", "hmm ", "hey " })
+                while (t.StartsWith(lead, StringComparison.Ordinal)) t = t.Substring(lead.Length);
+            if (t.Length == 0) return false;
+            if (StartsWithAny(t, new[] { "can you", "could you", "would you", "will you", "please" })) return false;
+            string first = t.Split(' ')[0];
+            if (CommandStarts.Contains(first) || QuickCommands.TryParse(utterance) != null) return false;
+            if (utterance.TrimEnd().EndsWith("?", StringComparison.Ordinal)) return true;
+            if (StartsWithAny(t, TalkStarts)) return true;
+            return t.Split(' ').Length > 8;
+        }
+
+        static readonly HashSet<string> CommandStarts = new HashSet<string>
+        {
+            "move", "go", "walk", "turn", "take", "step", "sidestep", "strafe", "stop", "halt", "face", "head", "back",
+            "keep", "continue", "forward", "left", "right", "rotate", "spin", "bring", "get", "jump", "faster", "slower",
+            "slowly", "quickly", "again", "more", "that", "this", "the", "on", "to"
+        };
+
+        static readonly string[] TalkStarts =
+        {
+            "should", "shall", "do", "does", "did", "am", "is", "are", "was", "were", "can i", "could i", "may i", "how", "what",
+            "why", "when", "who", "which", "will i", "would it", "have i", "has", "i", "i'm", "im", "this is", "that's", "it's",
+            "haha", "wow", "my", "we", "you guys", "sorry"
+        };
+
         struct Part { public string text; public bool question; }
 
         // The sentence cut at . ? ! ; ("where am I? okay. move left" -> three parts, the first a question).

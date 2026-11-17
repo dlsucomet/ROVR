@@ -45,7 +45,7 @@ namespace ROVR
         public event Action<NavigationCommand> OnCommandResolved;
         public event Action<IList<Transform>> OnChoicesChanged; // objects to glow while asking "which one?"; empty = none
         public event Action<SpeedLevel> OnSpeedChanged;
-        public event Action<string> OnIgnored;  // a sentence that isn't a command (SideTalk), not sent to the LLM
+        public event Action<string, string> OnIgnored;  // a sentence that isn't a command, and why (SideTalk, or the LLM said so)
 
         public MovementHabits Habits { get; } = new MovementHabits();
         public float LastLatencySeconds => ollama != null ? ollama.LastLatencySeconds : 0f;
@@ -121,6 +121,8 @@ RECENT EXCHANGES are the last few things the user said in the past minute and wh
 Each command is new: take a target, distance or angle only from the user's words in this command, never from the previous command or the recent exchanges, except for the follow-ups above and commands that point back. If the command seems cut off or you cannot tell what the user wants, return no steps and put a short question in clarification. Otherwise clarification is an empty string.
 
 EXAMPLES
+Command: could you take me to the door? (a door is ahead)
+{""steps"":[{""action"":""move"",""direction"":""forward"",""amount"":""none"",""magnitude"":0,""condition"":""door"",""until"":""reach"",""speed"":""""}],""clarification"":"""",""which"":"""",""which_near"":""""}
 Command: move forward 5 meters
 {""steps"":[{""action"":""move"",""direction"":""forward"",""amount"":""exact"",""magnitude"":5,""condition"":"""",""until"":""reach"",""speed"":""""}],""clarification"":"""",""which"":"""",""which_near"":""""}
 Command: go forward until you reach the door (a door is ahead)
@@ -406,7 +408,24 @@ Command: go to the lamp (no lamp in the visible objects list)
             // model used to turn it into a move. Never while ROVR waits for an answer ("that one", "ahead").
             if (!AwaitingAnswer() && !SideTalk.IsCommand(utterance, grounding.KnownNames()))
             {
-                OnIgnored?.Invoke(utterance);
+                OnIgnored?.Invoke(utterance, "not a command");
+                return;
+            }
+
+            // Talk to the people running the study, with the mic still on ("should I go to the kitchen now?"):
+            // a sentence that looks like it is first checked with the LLM (a short question of its own), and
+            // only a command goes on. Nothing happens for talk; it's logged.
+            if (!AwaitingAnswer() && SideTalk.MightBeTalk(utterance))
+            {
+                int id = ++requestId;
+                IsThinking = true;
+                ollama.RequestIsForRovr(utterance, forRovr =>
+                {
+                    if (id != requestId) return; // something newer was said meanwhile
+                    if (forRovr) { Resolve(utterance); return; }
+                    IsThinking = false;
+                    OnIgnored?.Invoke(utterance, "talk to people (the LLM)");
+                });
                 return;
             }
 

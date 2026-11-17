@@ -90,6 +90,60 @@ namespace ROVR
             StartCoroutine(RequestCoroutine(systemPrompt, userPrompt, onSuccess, onError));
         }
 
+        // Whether a sentence was meant for ROVR, or was talk to the people running the study (the microphone
+        // still on): a separate, short question to the same model. Asked inside the main command prompt, the
+        // small model never answered no, and answered talk in character ("I don't have a clock"); on its own it
+        // got 17 of 18 test sentences right in about 0.2 s. Only sentences that look like talk are asked
+        // (SideTalk.MightBeTalk), so commands don't wait for it. Anything going wrong counts as "for ROVR".
+        public const string ForRovrPrompt =
+            "You sort sentences heard by ROVR, a voice navigation system in VR. The user wears a headset and gives ROVR spoken " +
+            "instructions to move, turn, stop, change speed or go to things. The people running the study are in the room, and the " +
+            "microphone may still be on when the user talks to them or to themselves.\n" +
+            "for_rovr is true when the sentence is an instruction for ROVR, a request to ROVR to do one ('can you turn left?', " +
+            "'take me to the door'), a question about where things are in the world ('where is the tree?'), or an answer to ROVR's " +
+            "question ('that one', 'on my right').\n" +
+            "for_rovr is false when the sentence is talk to the people or to oneself: questions about the task or the study " +
+            "('should I...?', 'do I have to...?', 'am I supposed to...?', 'is this right?', 'how many are left?', 'can I sit down?'), " +
+            "comments, reactions, laughing.\nReply with JSON only.";
+        const string ForRovrSchema = "{\"type\":\"object\",\"properties\":{\"for_rovr\":{\"type\":\"boolean\"}},\"required\":[\"for_rovr\"]}";
+
+        [Serializable]
+        class ForRovrReply
+        {
+            public bool for_rovr = true;
+        }
+
+        public virtual void RequestIsForRovr(string sentence, Action<bool> onAnswer)
+        {
+            StartCoroutine(IsForRovrCoroutine(sentence, onAnswer));
+        }
+
+        IEnumerator IsForRovrCoroutine(string sentence, Action<bool> onAnswer)
+        {
+            byte[] bodyRaw = Encoding.UTF8.GetBytes(BuildRequestJson(ForRovrPrompt, "For ROVR? \"" + sentence + "\"", ForRovrSchema));
+            var request = NewPost(Endpoint, bodyRaw, timeoutSeconds);
+            bool forRovr = true;
+            try
+            {
+                yield return request.SendWebRequest();
+                if (request.result == UnityWebRequest.Result.Success)
+                {
+                    try
+                    {
+                        var envelope = JsonUtility.FromJson<OllamaChatResponse>(request.downloadHandler.text);
+                        if (envelope?.message != null && !string.IsNullOrEmpty(envelope.message.content))
+                            forRovr = JsonUtility.FromJson<ForRovrReply>(envelope.message.content).for_rovr;
+                    }
+                    catch (Exception) { forRovr = true; }
+                }
+            }
+            finally
+            {
+                request.Dispose();
+            }
+            onAnswer?.Invoke(forRovr);
+        }
+
         // Loads the model and runs one throwaway command in exactly the shape of a real one (same system
         // prompt and answer format), so the first spoken command isn't the one that pays for it. Right
         // after Ollama starts, that first full-size request was seen to take over 30 s; later ones ~0.5 s.
@@ -193,7 +247,7 @@ namespace ROVR
             }
         }
 
-        string BuildRequestJson(string systemPrompt, string userPrompt)
+        string BuildRequestJson(string systemPrompt, string userPrompt, string schema = null)
         {
             var sb = new StringBuilder();
             sb.Append('{');
@@ -203,7 +257,7 @@ namespace ROVR
             sb.Append("{\"role\":\"user\",\"content\":\"").Append(JsonEscape(userPrompt)).Append("\"}");
             sb.Append("],");
             sb.Append("\"stream\":false,");
-            sb.Append("\"format\":").Append(NavigationCommandSchema.Json).Append(',');
+            sb.Append("\"format\":").Append(schema ?? NavigationCommandSchema.Json).Append(',');
             sb.Append("\"keep_alive\":\"").Append(KeepAlive).Append("\",");
             sb.Append("\"options\":{\"temperature\":0}");
             sb.Append('}');
