@@ -271,6 +271,40 @@ Command: go to the lamp (no lamp in the visible objects list)
             controller.EmergencyStop();
             ClearChoice();
             pendingClarification = null;
+            unseenCommand = null;
+        }
+
+        // Asked "I don't see a tree right now. Where is it?": the command waiting for the answer, and the name.
+        NavigationCommand unseenCommand;
+        string unseenName;
+        float unseenTime;
+
+        static readonly System.Text.RegularExpressions.Regex SideAnswer = new System.Text.RegularExpressions.Regex(
+            @"^(?:(?:okay|ok|um|uh|so|it's|its|it is|it|over|there|i think|maybe)\s+)*(?:(?:on|to|at|towards|toward|over)\s+)?(?:(?:my|your|the)\s+)?(?<side>left|right)(?:\s+side)?(?:\s+of (?:me|you))?$"
+            + @"|^(?:(?:okay|ok|um|uh|it's|its|it is|it)\s+)*(?<behind>behind)(?:\s+(?:me|you|us))?$");
+
+        // A side said in answer to "where is it?": turn that way (round to the right for "behind") until the
+        // thing is in view, then the command that was waiting. True if it was such an answer.
+        bool TryUnseenAnswer(string utterance)
+        {
+            if (unseenCommand == null || Time.time - unseenTime > stateTimeoutSeconds) return false;
+            var m = SideAnswer.Match(string.Join(" ", WordsOf(utterance)));
+            if (!m.Success) return false;
+            var direction = m.Groups["behind"].Success || m.Groups["side"].Value == "right" ? DirectionType.Right : DirectionType.Left;
+            var steps = new List<NavigationStep>
+            {
+                new NavigationStep { action = ActionType.Turn, direction = direction, amount = AmountType.None, condition = unseenName, until = UntilType.Reach }
+            };
+            steps.AddRange(unseenCommand.steps);
+            var command = new NavigationCommand { steps = steps.ToArray() };
+            unseenCommand = null;
+            requestId++;
+            IsThinking = false;
+            ClearChoice();
+            pendingClarification = null;
+            // No utterance: "on my right" names nothing, so the carry-over guard would drop the tree.
+            Proceed(command, new List<GroundedObject>(), string.Empty);
+            return true;
         }
 
         // True while a sentence is with the LLM (for the status line).
@@ -330,6 +364,11 @@ Command: go to the lamp (no lamp in the visible objects list)
                 ResolveChoice(answer);
                 return;
             }
+
+            // "I don't see a tree right now. Where is it?" answered with a side ("on my right", "behind me"):
+            // turn that way until the tree is in view, then do what was asked. Read here, not by the model,
+            // which turned "on my right" into a walk to a rock.
+            if (TryUnseenAnswer(utterance)) return;
 
             // "Get me out of this room": the engine knows the rooms and their doorways (HouseRooms).
             if (LeaveRoomWords.IsMatch(utterance.ToLowerInvariant()))
@@ -613,6 +652,7 @@ Command: go to the lamp (no lamp in the visible objects list)
         void Proceed(NavigationCommand command, List<GroundedObject> visible, string utterance)
         {
             glowNext = null;
+            unseenCommand = null; // a new command (or a new question) replaces an unanswered "where is it?"
             if (!command.IsClarification) { DropCarriedOver(command, utterance); MarkThrough(command, utterance); }
             string problem = command.IsClarification ? null : FindGroundingProblem(command, visible, utterance);
             if (problem != null) command = NavigationCommand.Clarification(problem);
@@ -734,7 +774,12 @@ Command: go to the lamp (no lamp in the visible objects list)
                 }
 
                 if (!visible.Exists(o => grounding.Matches(o, target)))
+                {
+                    unseenCommand = command; // a side in answer ("on my right") turns to find it (TryUnseenAnswer)
+                    unseenName = name;
+                    unseenTime = Time.time;
                     return "I don't see " + Article(name) + " right now. Where is it relative to what you can see?";
+                }
 
                 bool horizontal = step.direction == DirectionType.Forward || step.direction == DirectionType.Left || step.direction == DirectionType.Right;
                 if (horizontal && !grounding.IsCollapsedName(name))
