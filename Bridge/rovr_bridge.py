@@ -46,9 +46,11 @@ import datetime
 import io
 import ipaddress
 import json
+import math
 import os
 import re
 import socket
+import struct
 import subprocess
 import sys
 import time
@@ -143,6 +145,37 @@ class Whisper:
     model = ""       # the model file's name ("ggml-small.en.bin")
     device = ""      # where it runs: "GPU (NVIDIA GeForce RTX 5070)", "CPU", or "" when not known
     on_gpu = None    # True / False once known from the server's start-up output; None = not known
+    warming = False  # True until the warm-up (warm_up_whisper) is done: the headset is told to wait
+    warm_seconds = None  # how long the warm-up took
+
+
+# A fresh Whisper server's first transcription can take far longer than the rest: on an RTX 50-series card
+# with the CUDA 12.4 build the driver compiles Whisper's GPU code then (18 s in the first headset test,
+# where the headset gave up at 10 s and fell back to its own, slow Whisper). So the bridge transcribes a
+# short clip itself first, through both passes (_transcribe's plain and prompted), and until that's done
+# it tells the headset speech to text isn't ready, so the headset keeps its sentences to itself.
+WARM_UP_TIMEOUT = 600  # seconds: a first compile can take minutes
+WARMING = "Whisper is warming up on this PC (the first time on a GPU it compiles its code)"
+
+
+def warm_up_whisper():
+    Whisper.warming = True
+    started = time.perf_counter()
+    try:
+        # One second of a quiet tone: speech-like enough for the full pipeline, never a command.
+        frames = b"".join(struct.pack("<h", int(800 * math.sin(2 * math.pi * 220 * i / 16000))) for i in range(16000))
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as w:
+            w.setnchannels(1); w.setsampwidth(2); w.setframerate(16000); w.writeframes(frames)
+        wav = buf.getvalue()
+        whisper_text(wav, timeout=WARM_UP_TIMEOUT)
+        whisper_text(wav, "Tree, rock, bookshelf.", timeout=WARM_UP_TIMEOUT)
+        Whisper.warm_seconds = time.perf_counter() - started
+        log("BRIDGE", f"Speech to text warmed up in {Whisper.warm_seconds:.1f} s: ready for the headset", GREEN)
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        log("ERROR", f"Whisper's warm-up failed ({e}); the headset may wait on its first sentence", RED)
+    finally:
+        Whisper.warming = False
 
 
 # The model: small.en in Bridge/whisper/ when it's there (more accurate; on a GPU still well under 0.1 s a
@@ -226,6 +259,8 @@ def start_whisper(args, logs, stamp):
             Whisper.url = url
             output.flush()
             Whisper.device, Whisper.on_gpu = whisper_device(output.name)
+            Whisper.warming = True
+            Thread(target=warm_up_whisper, daemon=True).start()
             return f"whisper.cpp on this PC, model {Whisper.model}, on the {Whisper.device}"
         time.sleep(0.25)
     Whisper.why_not = f"the Whisper server didn't start within 60 s; see {output.name}"
@@ -253,7 +288,7 @@ def multipart(fields, file_field, file_name, file_bytes, file_type):
     return b"".join(parts), "multipart/form-data; boundary=" + boundary
 
 
-def whisper_text(wav_bytes, prompt=""):
+def whisper_text(wav_bytes, prompt="", timeout=30):
     """One pass of the Whisper server over a WAV file: its text, stripped."""
     fields = {"response_format": "json", "temperature": "0.0"}
     if prompt:
@@ -261,7 +296,7 @@ def whisper_text(wav_bytes, prompt=""):
     form, content_type = multipart(fields, "file", "speech.wav", wav_bytes, "audio/wav")
     request = urllib.request.Request(Whisper.url + "/inference", data=form, method="POST")
     request.add_header("Content-Type", content_type)
-    with urllib.request.urlopen(request, timeout=30) as response:
+    with urllib.request.urlopen(request, timeout=timeout) as response:
         return json.loads(response.read()).get("text", "").strip()
 
 
@@ -521,10 +556,12 @@ async function refresh() {
     document.getElementById('dot').className = 'dot' + (r.connected ? ' on' : '');
     document.getElementById('link').textContent = r.connected ? 'headset connected' : 'headset not connected';
     const t = r.stt || {}, stt = document.getElementById('stt');
-    stt.textContent = t.ready
+    stt.textContent = t.ready && t.warming
+      ? 'Speech to text: ' + t.model + ' warming up (the headset waits; the first time on a GPU this can take a few minutes)'
+      : t.ready
       ? 'Speech to text: ' + t.model + (t.device ? ' on the ' + t.device : '') + (t.gpu === false ? ' (slower: the GPU build of whisper.cpp isn\\'t in Bridge/whisper/)' : '')
       : 'Speech to text: not on this PC' + (t.why_not ? ' (' + t.why_not + ')' : '') + '. The headset transcribes by itself, slowly.';
-    stt.style.color = t.ready && t.gpu !== false ? '' : 'var(--warn)';
+    stt.style.color = t.ready && !t.warming && t.gpu !== false ? '' : 'var(--warn)';
     const phase = s.phase || 'no participant';
     document.getElementById('who').textContent = s.code
       ? s.code + (s.pilot ? ' (pilot)' : '') + (s.condition ? ' · ' + (s.condition === 'trad' ? 'traditional' : 'ROVR') + ' · seq' + s.sequence : '')
@@ -610,8 +647,9 @@ class Bridge(BaseHTTPRequestHandler):
                 with Session.lock:
                     status = {"connected": time.time() - Session.seen < 3, "state": Session.state, "recent": list(_recent),
                               "saved": list(Session.saved),
-                              "stt": {"ready": Whisper.url is not None, "model": Whisper.model, "device": Whisper.device,
-                                      "gpu": Whisper.on_gpu, "why_not": Whisper.why_not}}
+                              "stt": {"ready": Whisper.url is not None, "warming": Whisper.warming, "model": Whisper.model,
+                                      "device": Whisper.device, "gpu": Whisper.on_gpu, "why_not": Whisper.why_not,
+                                      "warm_seconds": Whisper.warm_seconds}}
                 self._reply(200, json.dumps(status).encode())
         elif self.path == "/ping":
             # BridgeLink.cs checks with this that it found a ROVR bridge, and that it still answers.
@@ -621,8 +659,9 @@ class Bridge(BaseHTTPRequestHandler):
             self._reply(200 if ok else 503, b"ok" if ok else b"ollama not reachable", "text/plain")
         elif self.path == "/transcribe":
             # The game asks this to know whether to send its speech here (200) or transcribe it itself.
-            ok = Whisper.url is not None
-            self._reply(200 if ok else 503, b"ready" if ok else Whisper.why_not.encode(), "text/plain")
+            ok = Whisper.url is not None and not Whisper.warming
+            why = WARMING if Whisper.warming else Whisper.why_not
+            self._reply(200 if ok else 503, b"ready" if ok else why.encode(), "text/plain")
         elif self.path.startswith("/api/"):
             self._forward(b"")
         else:
@@ -696,8 +735,9 @@ class Bridge(BaseHTTPRequestHandler):
     # "[BLANK_AUDIO]", "(water running)" or a stock phrase) is it transcribed again with the prompt. On a
     # GPU each pass takes well under 0.1 s.
     def _transcribe(self, body, is_sentence):
-        if Whisper.url is None:
-            self._reply(503, json.dumps({"error": Whisper.why_not or "no speech to text on this PC"}).encode())
+        if Whisper.url is None or Whisper.warming:
+            why = WARMING if Whisper.warming else (Whisper.why_not or "no speech to text on this PC")
+            self._reply(503, json.dumps({"error": why}).encode())
             return
         audio_seconds = wav_seconds(body)
         prompt = " ".join((self.headers.get("X-ROVR-Prompt") or "").split())[:600] if is_sentence else ""
