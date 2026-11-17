@@ -115,6 +115,39 @@ namespace ROVR
             });
             if (sources.Count == 0) return false;
 
+            // A mesh collider whose mesh isn't readable (the Nature Kit's rocks, trees and plants: Read/Write
+            // off) can't go into a mesh built at run time in a headset build: Unity leaves it out, so routes ran
+            // straight through the practice area's rock. It goes in as its bounding box instead (round things
+            // get a little more room than they need). The Editor reports these meshes as unreadable too, so
+            // it plans the same routes as the headset.
+            for (int i = 0; i < sources.Count; i++)
+            {
+                var s = sources[i];
+                if (s.shape != NavMeshBuildSourceShape.Mesh || !(s.sourceObject is Mesh mesh) || mesh.isReadable) continue;
+                if (!(s.component is Collider c)) continue;
+                Bounds b = c.bounds;
+                s.shape = NavMeshBuildSourceShape.Box;
+                s.sourceObject = null;
+                s.transform = Matrix4x4.TRS(b.center, Quaternion.identity, Vector3.one);
+                s.size = b.size;
+                sources[i] = s;
+            }
+
+            // Nothing taller than a step is walkable on top: the worlds are flat, and the top of a rock or a table
+            // was a little island of mesh that a body pressed against it snapped onto, with no path back down
+            // (the practice area's rock: "no route" to the tree right behind it). Floors stay walkable.
+            const int NotWalkable = 1; // Unity's built-in area
+            float stepTop = around.y + 0.25f;
+            for (int i = 0; i < sources.Count; i++)
+            {
+                var s = sources[i];
+                if (s.component is Collider c && c.bounds.max.y > stepTop)
+                {
+                    s.area = NotWalkable;
+                    sources[i] = s;
+                }
+            }
+
             var settings = NavMesh.GetSettingsByID(0);
             settings.agentRadius = radius;
             settings.agentHeight = 1.8f;

@@ -1140,6 +1140,7 @@ public class VRControlPanel : MonoBehaviour
         _session?.Note("move_end", "", command != null ? Describe(command) : "", result);
         if (outcome == CommandOutcome.Halted && command != null && System.Array.Exists(command.steps, s => s.action == ActionType.Move))
             _session?.Practice?.ObserveHalt(true);
+        _session?.Practice?.ObserveFinished(command, outcome);
         // Completed: say so, unless something newer is already on the line (a question, the next command).
         if (outcome != CommandOutcome.Completed || command == null || outputText == null) return;
         string description = Describe(command);

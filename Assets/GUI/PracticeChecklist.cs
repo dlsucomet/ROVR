@@ -67,8 +67,16 @@ public class PracticeChecklist : MonoBehaviour
             if (s.action == ActionType.Turn && s.direction == DirectionType.Right && s.amount == AmountType.Exact && Mathf.Abs(s.magnitude - 45f) < 1f) Tick(1);
             if (s.action == ActionType.Move && s.direction == DirectionType.Forward && s.InSteps && Mathf.Approximately(s.magnitude, 2f)) Tick(2);
             if (s.action == ActionType.Move && s.direction == DirectionType.Left && s.InSteps) Tick(3);
-            if (s.action == ActionType.Move && s.HasCondition && s.condition.ToLowerInvariant().StartsWith("tree")) Tick(4);
         }
+    }
+
+    // A command ROVR finished: "go to the tree" counts once it got there, not when it set off (in the first
+    // headset test it ticked though a rock stopped the walk).
+    public void ObserveFinished(NavigationCommand command, CommandOutcome outcome)
+    {
+        if (!Shown || command == null || command.steps == null || outcome != CommandOutcome.Completed) return;
+        foreach (var s in command.steps)
+            if (s.action == ActionType.Move && s.HasCondition && s.condition.ToLowerInvariant().StartsWith("tree")) Tick(4);
     }
 
     // "Stop" said while the body was moving.

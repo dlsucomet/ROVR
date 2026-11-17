@@ -261,7 +261,11 @@ public static class StudyFlowCheck
             practice.Observe(new ROVR.NavigationCommand { steps = new[] {
                 new ROVR.NavigationStep { action = ROVR.ActionType.Turn, direction = ROVR.DirectionType.Left, condition = "" },
                 new ROVR.NavigationStep { action = ROVR.ActionType.Move, direction = ROVR.DirectionType.Forward, condition = "tree", until = ROVR.UntilType.Reach } } });
-            Check(practice.Done == practice.Count, $"faster, stop, and two at once (to the tree) tick the rest ({practice.Done} of {practice.Count})");
+            Check(practice.Done == practice.Count - 1, $"faster, stop, and two at once tick, but not the tree until it's reached ({practice.Done} of {practice.Count})");
+            practice.ObserveFinished(new ROVR.NavigationCommand { steps = new[] {
+                new ROVR.NavigationStep { action = ROVR.ActionType.Move, direction = ROVR.DirectionType.Forward, condition = "tree-1", until = ROVR.UntilType.Reach } } },
+                ROVR.CommandOutcome.Completed);
+            Check(practice.Done == practice.Count, $"reaching the tree ticks the last one ({practice.Done} of {practice.Count})");
         }
         session.Next();
         yield return 0.5f;
