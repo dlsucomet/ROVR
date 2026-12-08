@@ -46,7 +46,7 @@ Every world has an empty `Start` object; place the player there.
 
 Floor plans are in [`rovr-house-floorplan.svg`](rovr-house-floorplan.svg), [`rovr-maze-plan.svg`](rovr-maze-plan.svg) and [`rovr-combined-scene-layout.svg`](rovr-combined-scene-layout.svg).
 
-### House: 24 × 20 m, single storey
+### House: 24 × 20 m, one room upstairs
 - A 6 m-wide hall runs down the middle from the entrance (south wall).
 - West side: **living room** and a **bedroom** with an **ensuite bathroom**.
 - East side: **kitchen** with a **dining area**, and a **powder room**.
@@ -57,7 +57,7 @@ Floor plans are in [`rovr-house-floorplan.svg`](rovr-house-floorplan.svg), [`rov
 - Point lights in every room, and a `Roof` object. **Disable `Roof` to look down into the rooms** in the Scene view.
 - `Start` is just inside the entrance, facing north.
 
-A two-storey version (stairs and an upstairs master suite) is in git commit `f547f89`. It was removed because the avatar has no gravity or ground-following, so it couldn't walk up the stairs.
+The second floor is a single room, the study (9..15, 7.4..20), 3.2 m up. The stairs run along the hall's east wall: they look like 16 steps with grip ridges, but the collider is one straight ramp (27°), with solid rails on the open sides. The floor plan SVG shows the ground floor only, without the stairs.
 
 ### Maze: 48 × 36 m
 - 12 × 9 cells of 4 m, fixed, so every participant walks the same maze. The correct route is 52 cells (about 210 m) with 30 dead ends.

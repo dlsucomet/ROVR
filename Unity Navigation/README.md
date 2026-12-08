@@ -118,7 +118,7 @@ Call `SemanticIntentResolver.ResetSession()` between participants: it clears the
 - **Turns** are smooth and eased (slow, faster, slow): a 90° turn takes 0.9 s (`quarterTurnSeconds`), any angle works ("turn 45 degrees", "turn left a little" = 30°), and they pivot about the head so the view doesn't shift. A **comfort vignette** darkens the edges of the view while turning. "Turn until you see X" sweeps round (120°/s) and slows onto X so it ends straight ahead; "face X" turns the short way to it. *These replaced instant 90° snap-turns after QA feedback found the snaps jarring, so Thesis §2.1 needs to match.*
 - **Stopping at a target** is measured from the avatar's body surface (stop gap 0.5 m, eased over the last metre), so it works for any rig radius. A step that can't make progress ends as *Blocked* and aborts the rest of the chain, with a message to the user.
 - **Nothing fails silently.** Unusable model output, unknown or unseen objects, blocked moves, and turns that find nothing all produce a message.
-- The step offset is forced to 0 so the avatar can't hop onto props and hover (the worlds are flat and there is no gravity).
+- The step offset is 0.2 m and the slope limit 50°, so the avatar walks up thresholds, ramps and the House's stairs; gravity (`PlayerGravity`) brings it back down.
 
 ## Units and scale
 
@@ -167,4 +167,4 @@ LLM round trip: **median 0.46 s, max 0.58 s** over 17 commands on an RTX 5070.
 - **Prompt-driven behaviour is model-dependent.** It was tuned and tested against `gemma3n:e4b`: 24 of 24 scripted commands gave the right final result once the engine's checks were applied (median 0.57 s). On its own, the model often named the wrong object or invented a choice, which is why the engine double-checks both against the user's words. Re-run those checks if you change the model or the prompt.
 - **No controller (joystick) arm yet** for the between-subjects control condition (Section 7.1) — it must move through `CharacterController.Move` with the same step offset, and use the same turn speed, vignette and movement speed.
 - **No Task Completion Time logging** (Section 7.1.3) hooked up yet. `OllamaClient.LastLatencySeconds` covers LLM latency only.
-- Ground-following isn't simulated (no gravity, no stairs) — vertical motion only happens on explicit up/down commands.
+- A spoken "jump" is on the spot: a walk in progress stops first. In Manual the sticks still steer in the air.

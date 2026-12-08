@@ -14,6 +14,8 @@
 //                                                                                 "left" slid people sideways), and so is a bare angle
 //   "turn around", "turn left a little"                                          180 / a small turn
 //
+//   "jump"                                                                       a jump on the spot
+//
 // Only a whole sentence that is exactly one of these forms is read here (fillers like "please" and "now"
 // allowed); anything else, such as a target ("move toward the tree"), a chain or a follow-up ("a bit
 // more"), goes to the LLM as before. Plain C#, so it can be unit-tested.
@@ -84,6 +86,8 @@ namespace ROVR
         {
             string t = Normalize(utterance);
             if (t.Length == 0) return null;
+            if (t == "jump" || t == "jump up")
+                return One(new NavigationStep { action = ActionType.Move, direction = DirectionType.Up, amount = AmountType.None, condition = string.Empty, until = UntilType.Reach });
 
             foreach (var r in Turns)
             {
@@ -145,7 +149,7 @@ namespace ROVR
         {
             if (command == null || command.steps == null || command.steps.Length != 1) return false;
             var s = command.steps[0];
-            return s.action == ActionType.Move && s.amount == AmountType.None && string.IsNullOrEmpty(s.condition);
+            return s.action == ActionType.Move && s.direction != DirectionType.Up && s.amount == AmountType.None && string.IsNullOrEmpty(s.condition);
         }
 
         static NavigationCommand One(NavigationStep step)

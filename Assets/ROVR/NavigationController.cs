@@ -137,6 +137,8 @@ namespace ROVR
             // Gravity holds the body on the floor, so a small step up (a rug, a threshold) is fine: the
             // body comes back down after it. Higher than this (a bed, a rock) blocks.
             controller.stepOffset = 0.2f;
+            // Anything slanted up to this (the stairs' ramp, a sloping rock) can be walked up and down.
+            controller.slopeLimit = 50f;
             // Sub-millimetre moves are legitimate while easing to a stop; don't let Unity drop them.
             controller.minMoveDistance = 0f;
         }
@@ -322,7 +324,8 @@ namespace ROVR
 
         IEnumerator RunMove(NavigationStep step)
         {
-            // Up is a jump (gravity brings the body back down); there's nowhere to go down to.
+            // Up is a jump (gravity brings the body back down); going down is walking down
+            // the stairs ("go downstairs", SemanticIntentResolver) or off an edge.
             if (step.direction == DirectionType.Up)
             {
                 if (!gravity.Jump()) { stepOutcome = CommandOutcome.Blocked; yield break; }

@@ -21,6 +21,7 @@ public class ControllerButton : MonoBehaviour
     [Tooltip("Seconds held for a long press.")]
     public float longPressSec = 0.6f;
 
+    public event Action OnDown; // the moment it's pressed, before it's known to be short or long
     public event Action OnShortPress;
     public event Action OnLongPress;
 
@@ -40,6 +41,7 @@ public class ControllerButton : MonoBehaviour
         {
             _downAt = now;
             _longFired = false;
+            OnDown?.Invoke();
         }
         if (down && !_longFired && now - _downAt >= longPressSec)
         {

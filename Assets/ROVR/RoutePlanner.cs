@@ -68,7 +68,9 @@ namespace ROVR
             if (outward.sqrMagnitude < 0.0001f) outward = new Vector3(from.x - b.center.x, 0f, from.z - b.center.z);
             if (outward.sqrMagnitude < 0.0001f) outward = Vector3.back;
             outward.Normalize();
-            stand = new Vector3(edge.x, from.y, edge.z) + outward * (radius + gap);
+            float floor = from.y;
+            if (HouseRooms.TryGround(b.center, out float ground)) floor = ground + HouseRooms.LevelAt(b.center) * HouseRooms.UpperFloor;
+            stand = new Vector3(edge.x, floor, edge.z) + outward * (radius + gap);
 
             // The spot itself may be inside something else (a chair by the table): the nearest walkable one.
             if (Ensure(from, radius) && NavMesh.SamplePosition(stand, out NavMeshHit hit, SnapDistance, NavMesh.AllAreas))
@@ -99,6 +101,8 @@ namespace ROVR
                 return true;
             Clear();
             _radius = radius;
+            // Always from the House's ground floor up, so a mesh first built upstairs has both floors too.
+            if (HouseRooms.TryGround(around, out float ground)) around.y = ground;
 
             var bounds = new Bounds(new Vector3(around.x, around.y + AreaHeight / 2f - 2f, around.z), new Vector3(Area, AreaHeight, Area));
             var sources = new List<NavMeshBuildSource>();
@@ -135,13 +139,14 @@ namespace ROVR
 
             // Nothing taller than a step is walkable on top: the worlds are flat, and the top of a rock or a table
             // was a little island of mesh that a body pressed against it snapped onto, with no path back down
-            // (the practice area's rock: "no route" to the tree right behind it). Floors stay walkable.
+            // (the practice area's rock: "no route" to the tree right behind it). Floors stay walkable,
+            // and so do the House's stairs and second floor.
             const int NotWalkable = 1; // Unity's built-in area
             float stepTop = around.y + 0.25f;
             for (int i = 0; i < sources.Count; i++)
             {
                 var s = sources[i];
-                if (s.component is Collider c && c.bounds.max.y > stepTop)
+                if (s.component is Collider c && c.bounds.max.y > stepTop && !HouseRooms.IsWalkway(c))
                 {
                     s.area = NotWalkable;
                     sources[i] = s;

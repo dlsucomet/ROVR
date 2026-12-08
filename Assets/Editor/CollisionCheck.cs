@@ -179,7 +179,9 @@ public static class CollisionCheck
             {
                 for (int i = 0; i < 40; i++) cc.Move(Vector3.up * 0.5f);
                 float top = go.transform.position.y + Height;
-                if (top > WorldKit.WallHeight + 0.15f)
+                // The stairwell is open to the second floor: from there the limit is that room's ceiling.
+                float limit = go.transform.position.y > WorldKit.WallHeight ? 2f * WorldKit.WallHeight + 0.2f : WorldKit.WallHeight;
+                if (top > limit + 0.15f)
                     problems.Add(world + ": pushed up through the roof near " + Fmt(p));
             }
 

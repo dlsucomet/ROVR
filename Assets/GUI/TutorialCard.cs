@@ -32,7 +32,7 @@ public class TutorialCard : MonoBehaviour
         "Tell ROVR where to go, the way you'd tell a friend: \"go to the tree\", \"turn left\", \"take two steps forward\".\n" +
         "Say \"stop\" to stop, \"faster\" or \"slower\" for speed, or two things at once: \"turn left and move forward\". B cancels.";
     private const string StickMoves =
-        "Left stick: walk forward and back, and sidestep left and right. Right stick: turn.\n" +
+        "Left stick: walk forward and back, and sidestep left and right. Right stick: turn. B: jump.\n" +
         "Forward is the way you're facing.";
 
     public bool Shown => canvas != null && canvas.enabled;

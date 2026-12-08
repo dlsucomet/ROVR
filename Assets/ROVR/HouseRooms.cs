@@ -7,7 +7,8 @@
 //   bedroom bathroom (0..4, 15..20)
 //
 // Used by the house minimap (room names, the room the user is in) and by "get me out of this room"
-// (TryWayOut). Single storey, so there's no floor to choose.
+// (TryWayOut), and by "go upstairs" / "go downstairs" (TryStairs). The study (9..15, 7.4..20) is the only
+// room on the second floor, at the top of the stairs along the hall's east wall.
 using UnityEngine;
 
 namespace ROVR
@@ -19,6 +20,7 @@ namespace ROVR
             public string name;
             public Rect area;     // x, z in the House's coordinates
             public int priority;  // a smaller room inside a bigger one wins (the bathrooms)
+            public int level;     // 0 ground floor, 1 upstairs
         }
 
         public struct Doorway
@@ -36,6 +38,7 @@ namespace ROVR
             new Room { name = "hall", area = Rect.MinMaxRect(9f, 0f, 15f, 20f) },
             new Room { name = "kitchen", area = Rect.MinMaxRect(15f, 0f, 24f, 20f) },
             new Room { name = "guest bathroom", area = Rect.MinMaxRect(15f, 15f, 19f, 20f), priority = 1 },
+            new Room { name = "study", area = Rect.MinMaxRect(9f, 7.4f, 15f, 20f), level = 1 },
         };
 
         public static readonly Doorway[] Doorways =
@@ -49,6 +52,9 @@ namespace ROVR
         };
 
         public const float Width = 24f, Depth = 20f;
+        public const float UpperFloor = 3.2f;       // the study's floor, above the ground floor
+        const float UpstairsFrom = 2.9f;            // a point this high (eyes or feet) is on the second floor
+        static readonly Vector2 StairFoot = new Vector2(13.95f, 6.6f), StairHead = new Vector2(13.95f, 15f);
         const float Beyond = 1.6f; // m past the doorway where "out" ends: the whole body through it
         const float ThroughBeyond = 1.2f; // m past the doorway where "go through the door" ends
         const float DoorReach = 2.5f;     // a door further than this from a doorway's middle isn't that doorway's
@@ -64,6 +70,45 @@ namespace ROVR
             }
         }
 
+        // 0 on the ground floor (and outside the House), 1 upstairs.
+        public static int LevelAt(Vector3 world)
+        {
+            var root = Root;
+            if (root == null) return 0;
+            Vector3 p = root.InverseTransformPoint(world);
+            return IsOver(p) && p.y > UpstairsFrom ? 1 : 0;
+        }
+
+        static bool IsOver(Vector3 local) => local.x > -2f && local.x < Width + 2f && local.z > -2f && local.z < Depth + 2f;
+
+        // The ground floor's height when this position is in the House, whichever floor it's on.
+        public static bool TryGround(Vector3 world, out float y)
+        {
+            var root = Root;
+            y = root != null ? root.position.y : 0f;
+            return root != null && IsOver(root.InverseTransformPoint(world));
+        }
+
+        // Raised things that are for walking on: the stairs' ramp and the second floor. The ceiling right
+        // under that floor counts too: the route mesh merges the two, and "not walkable" would win.
+        public static bool IsWalkway(Collider c)
+        {
+            return Root != null && (c.name == "Stairs" || c.name == "Upper Floor" || c.name == "Ceiling") && c.transform.IsChildOf(Root);
+        }
+
+        // One end of the stairs: just past the top (up) or the foot, and a point further on to face.
+        // False outside the House.
+        public static bool TryStairs(Vector3 body, bool up, out Vector3 point, out Vector3 face)
+        {
+            point = face = body;
+            if (!TryGround(body, out _)) return false;
+            Vector2 to = up ? StairHead : StairFoot;
+            float y = up ? UpperFloor : 0f;
+            point = Root.TransformPoint(new Vector3(to.x, y, to.y));
+            face = Root.TransformPoint(new Vector3(to.x, y + 1.6f, to.y + (up ? 3f : -3f)));
+            return true;
+        }
+
         // The room at this world position, or null (outside the house, or no house).
         public static string RoomAt(Vector3 world)
         {
@@ -72,8 +117,9 @@ namespace ROVR
             Vector3 p = root.InverseTransformPoint(world);
             string best = null;
             int bestPriority = -1;
+            int level = LevelAt(world);
             foreach (var r in Rooms)
-                if (r.area.Contains(new Vector2(p.x, p.z)) && r.priority > bestPriority) { best = r.name; bestPriority = r.priority; }
+                if (r.level == level && r.area.Contains(new Vector2(p.x, p.z)) && r.priority > bestPriority) { best = r.name; bestPriority = r.priority; }
             return best;
         }
 
@@ -114,6 +160,12 @@ namespace ROVR
             into = null;
             var root = Root;
             if (room == null || root == null) return false;
+
+            if (LevelAt(body) > 0) // the study's only way out is down the stairs
+            {
+                into = "hall";
+                return TryStairs(body, false, out point, out face);
+            }
 
             float best = float.MaxValue;
             bool found = false;

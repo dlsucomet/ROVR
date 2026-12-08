@@ -1,10 +1,14 @@
 // Assets/Editor/HouseGenerator.cs
 // Menu: Tools > ROVR > Generate House
-// Builds the ROVR house world: single storey, 24 x 20 m, 1 unit = 1 meter.
+// Builds the ROVR house world: 24 x 20 m, with one room (the study) upstairs, 1 unit = 1 meter.
 // Floor plan: rovr-house-floorplan.svg (generated from the same data as this script).
 //
 //   Entrance hall down the middle; living room and bedroom (with ensuite bathroom) on the west
-//   side; kitchen with dining area and a powder room on the east side.
+//   side; kitchen with dining area and a powder room on the east side. Stairs along the hall's east
+//   wall lead up into the study, over the north part of the hall: the only room on the second floor.
+//
+// STAIRS: what you see is 16 steps with nosings and grip ridges; what you touch is one smooth ramp along
+// the nosings (a solid wedge), so the body glides up and down instead of bumping over each step.
 //
 // Every wall, prop, floor and the roof is a solid collider, so a CharacterController can't pass
 // through them; the only openings are the door gaps. `Door` objects are trigger markers that
@@ -43,8 +47,8 @@
 // Needs WorldKit.cs alongside it. Optional: drop WallMaterial.mat / FloorMaterial.mat into
 // Assets/Resources/Props to override the built-in house colours.
 //
-// A two-storey version (stairs, master suite upstairs) is in git commit f547f89.
-// The roof is its own "Roof" object: disable it to look down into the rooms in the Scene view.
+// The ground floor's ceiling is the "Roof" group and the study is the "Upstairs" group: disable both to
+// look down into the rooms in the Scene view.
 using UnityEngine;
 using UnityEditor;
 using System.Collections.Generic;
@@ -53,6 +57,14 @@ public static class HouseGenerator
 {
     const float H = WorldKit.WallHeight;
     const float RoofThickness = 0.2f;
+
+    // The stairs and the study. ROVR's HouseRooms (minimap, routes) has the same numbers: change both together.
+    const float Upper = H + RoofThickness;                // the second floor's height
+    const float StairX0 = 13f, StairX1 = 14.9f;           // up to the hall's east wall
+    const float StairZ0 = 7.5f, StairZ1 = 13.9f;          // foot and top of the ramp, rising north
+    const float RoomX0 = 9f, RoomX1 = 15f, RoomZ0 = 7.4f, RoomZ1 = 20f; // the study's walls (centre lines)
+    const int Risers = 16;                                // 0.2 m each
+    const float RailHeight = 1f, RailThickness = 0.08f;
 
     const string F = "Furniture";
     const string C = "Chair";
@@ -110,6 +122,8 @@ public static class HouseGenerator
         var root = WorldKit.NewRoot("House");
         BuildFloorAndRoof(root);
         BuildWalls(root);
+        BuildUpstairs(root);
+        BuildStairs(root);
         BuildProps(root);
         BuildDoors(root);
         BuildLights(root);
@@ -137,7 +151,146 @@ public static class HouseGenerator
         WorldKit.Box("Floor", null, new Vector3(12f, -0.05f, 10f), new Vector3(24f, 0.1f, 20f), root, floorMat);
 
         var wallMat = HouseMaterial("WallMaterial", "HouseWallCream");
-        WorldKit.Box("Roof", null, new Vector3(12f, H + RoofThickness / 2f, 10f), new Vector3(24.4f, RoofThickness, 20.4f), root, wallMat);
+        // The ground floor's ceiling, open over the stairs. Under the study its top half is the study's floor.
+        var roof = WorldKit.Group("Roof", root);
+        Slab(roof, "Roof", -0.2f, RoomX0, -0.2f, 20.2f, H, Upper, wallMat);
+        Slab(roof, "Roof", RoomX1, 24.2f, -0.2f, 20.2f, H, Upper, wallMat);
+        Slab(roof, "Roof", RoomX0, RoomX1, -0.2f, StairZ0, H, Upper, wallMat);
+        Slab(roof, "Roof", RoomX0, RoomX1, RoomZ1, 20.2f, H, Upper, wallMat);
+        Slab(roof, "Roof", StairX1, RoomX1, StairZ0, StairZ1, H, Upper, wallMat);
+        float half = H + RoofThickness / 2f;
+        Slab(roof, "Ceiling", RoomX0, StairX0, StairZ0, RoomZ1, H, half, wallMat);
+        Slab(roof, "Ceiling", StairX0, RoomX1, StairZ1, RoomZ1, H, half, wallMat);
+        Slab(roof, "Upper Floor", RoomX0, StairX0, StairZ0, RoomZ1, half, Upper, floorMat);
+        Slab(roof, "Upper Floor", StairX0, RoomX1, StairZ1, RoomZ1, half, Upper, floorMat);
+    }
+
+    static void Slab(Transform parent, string name, float x0, float x1, float z0, float z1, float y0, float y1, Material mat)
+    {
+        WorldKit.Box(name, null, new Vector3((x0 + x1) / 2f, (y0 + y1) / 2f, (z0 + z1) / 2f), new Vector3(x1 - x0, y1 - y0, z1 - z0), parent, mat);
+    }
+
+    // The second floor: one room, its roof, and a railing along the open side of the stairwell.
+    static void BuildUpstairs(Transform root)
+    {
+        var upstairs = WorldKit.Group("Upstairs", root);
+        var walls = WorldKit.Group("Upper Walls", upstairs);
+        WorldKit.Wall(walls, null, RoomX0, RoomZ0, RoomX1, RoomZ0, Upper, H);
+        WorldKit.Wall(walls, null, RoomX0, RoomZ1, RoomX1, RoomZ1, Upper, H);
+        WorldKit.Wall(walls, null, RoomX0, RoomZ0, RoomX0, RoomZ1, Upper, H);
+        WorldKit.Wall(walls, null, RoomX1, RoomZ0, RoomX1, RoomZ1, Upper, H);
+        var wallMat = HouseMaterial("WallMaterial", "HouseWallCream");
+        foreach (var r in walls.GetComponentsInChildren<Renderer>()) r.sharedMaterial = wallMat;
+        AddBaseboards(upstairs, walls, Upper);
+
+        Slab(upstairs, "Upper Roof", RoomX0 - 0.2f, RoomX1 + 0.2f, RoomZ0 - 0.2f, RoomZ1 + 0.2f, Upper + H, Upper + H + RoofThickness, wallMat);
+
+        // Solid from floor to handrail, so nobody slips between the posts.
+        var rail = new GameObject("Stairwell Rail") { tag = "Wall" };
+        rail.transform.SetParent(upstairs, false);
+        float x = StairX0 - RailThickness / 2f, length = StairZ1 - StairZ0;
+        var box = rail.AddComponent<BoxCollider>();
+        box.center = new Vector3(x, Upper + RailHeight / 2f, (StairZ0 + StairZ1) / 2f);
+        box.size = new Vector3(RailThickness, RailHeight, length);
+        var parts = new List<CombineInstance>();
+        Part(parts, new Vector3(x, Upper + RailHeight - 0.03f, (StairZ0 + StairZ1) / 2f), new Vector3(RailThickness, 0.06f, length));
+        for (int i = 0; i <= Risers; i++)
+            Part(parts, new Vector3(x, Upper + RailHeight / 2f, Mathf.Lerp(StairZ0 + 0.03f, StairZ1 - 0.03f, i / (float)Risers)), new Vector3(0.04f, RailHeight, 0.04f));
+        Combined("Rail Posts", "Wall", parts, rail.transform, WorldKit.Mat("Trim"));
+    }
+
+    // Visible: steps with nosings and grip ridges, one mesh per material. Solid: one wedge whose slope runs
+    // along the nosings, and a sloping rail on the open side.
+    static void BuildStairs(Transform root)
+    {
+        var stairs = new GameObject("Stairs");
+        stairs.transform.SetParent(root, false);
+        float rise = Upper / Risers, tread = (StairZ1 - StairZ0) / Risers, width = StairX1 - StairX0, x = (StairX0 + StairX1) / 2f;
+
+        List<CombineInstance> bodies = new List<CombineInstance>(), treads = new List<CombineInstance>(), ridges = new List<CombineInstance>();
+        const float board = 0.04f, nosing = 0.03f, ridge = 0.008f;
+        for (int i = 1; i < Risers; i++) // the last riser is the edge of the floor above
+        {
+            float z0 = StairZ0 + i * tread, top = i * rise;
+            Part(bodies, new Vector3(x, (top - board) / 2f, z0 + tread / 2f), new Vector3(width, top - board, tread));
+            Part(treads, new Vector3(x, top - board / 2f, z0 + (tread - nosing) / 2f), new Vector3(width, board, tread + nosing));
+            for (int k = 0; k < 3; k++)
+                Part(ridges, new Vector3(x, top + ridge / 2f, z0 + 0.02f + k * 0.05f), new Vector3(width - 0.2f, ridge, 0.02f));
+        }
+        Combined("Step Risers", null, bodies, stairs.transform, HouseMaterial("WallMaterial", "HouseWallCream"));
+        Combined("Step Treads", null, treads, stairs.transform, HouseMaterial("FloorMaterial", "HouseFloorOak"));
+        Combined("Step Ridges", null, ridges, stairs.transform, WorldKit.Mat("Trim"));
+
+        Solid(stairs, Prism("Stair Ramp", StairX0, StairX1, new Vector2(StairZ0, 0f), new Vector2(StairZ1, 0f), new Vector2(StairZ1, Upper)));
+        WorldKit.Label(stairs, "stairs");
+
+        var rail = new GameObject("Stair Rail") { tag = "Wall" };
+        rail.transform.SetParent(root, false);
+        Solid(rail, Prism("Stair Rail", StairX0, StairX0 + RailThickness, new Vector2(StairZ0, 0f), new Vector2(StairZ1, Upper),
+                          new Vector2(StairZ1, Upper + RailHeight), new Vector2(StairZ0, RailHeight)));
+        var posts = new List<CombineInstance>();
+        float railX = StairX0 + RailThickness / 2f, slope = Mathf.Atan2(Upper, StairZ1 - StairZ0) * Mathf.Rad2Deg;
+        Part(posts, new Vector3(railX, Upper / 2f + RailHeight - 0.035f, (StairZ0 + StairZ1) / 2f),
+             new Vector3(RailThickness, 0.06f, new Vector2(Upper, StairZ1 - StairZ0).magnitude), Quaternion.Euler(-slope, 0f, 0f));
+        for (int i = 0; i < Risers; i++)
+        {
+            float z = StairZ0 + (i + 0.5f) * tread, foot = i * rise, head = (i + 0.5f) * rise + RailHeight - 0.04f;
+            Part(posts, new Vector3(railX, (foot + head) / 2f, z), new Vector3(0.04f, head - foot, 0.04f));
+        }
+        Combined("Rail Posts", "Wall", posts, rail.transform, WorldKit.Mat("Trim"));
+    }
+
+    static Mesh cube;
+
+    static void Part(List<CombineInstance> parts, Vector3 center, Vector3 size, Quaternion? turn = null)
+    {
+        if (cube == null) cube = Resources.GetBuiltinResource<Mesh>("Cube.fbx");
+        parts.Add(new CombineInstance { mesh = cube, transform = Matrix4x4.TRS(center, turn ?? Quaternion.identity, size) });
+    }
+
+    static void Combined(string name, string tag, List<CombineInstance> parts, Transform parent, Material mat)
+    {
+        var mesh = new Mesh { name = name };
+        mesh.CombineMeshes(parts.ToArray(), true, true);
+        var go = new GameObject(name, typeof(MeshFilter), typeof(MeshRenderer));
+        if (tag != null) go.tag = tag;
+        go.transform.SetParent(parent, false);
+        go.GetComponent<MeshFilter>().sharedMesh = mesh;
+        go.GetComponent<MeshRenderer>().sharedMaterial = mat;
+    }
+
+    static void Solid(GameObject on, Mesh mesh)
+    {
+        var c = on.AddComponent<MeshCollider>();
+        c.convex = true;
+        c.sharedMesh = mesh;
+    }
+
+    // A convex outline in (z, y), counter-clockwise, stretched from x0 to x1. Faces point outward.
+    static Mesh Prism(string name, float x0, float x1, params Vector2[] outline)
+    {
+        int n = outline.Length;
+        var v = new Vector3[n * 2];
+        for (int i = 0; i < n; i++)
+        {
+            v[i] = new Vector3(x0, outline[i].y, outline[i].x);
+            v[n + i] = new Vector3(x1, outline[i].y, outline[i].x);
+        }
+        var t = new List<int>();
+        for (int i = 1; i + 1 < n; i++)
+        {
+            t.AddRange(new[] { 0, i, i + 1 });
+            t.AddRange(new[] { n, n + i + 1, n + i });
+        }
+        for (int i = 0; i < n; i++)
+        {
+            int j = (i + 1) % n;
+            t.AddRange(new[] { i, n + i, n + j, i, n + j, j });
+        }
+        var mesh = new Mesh { name = name, vertices = v, triangles = t.ToArray() };
+        mesh.RecalculateNormals();
+        mesh.RecalculateBounds();
+        return mesh;
     }
 
     static void BuildWalls(Transform root)
@@ -182,20 +335,25 @@ public static class HouseGenerator
     // solid box 2 cm proud of the wall on both faces, tagged Wall so it reads as part of the wall.
     static void BuildTrim(Transform root, Transform walls)
     {
-        var trim = WorldKit.Group("Trim", root);
+        AddBaseboards(root, walls, 0f);
+    }
+
+    static void AddBaseboards(Transform parent, Transform walls, float floor)
+    {
+        var trim = WorldKit.Group("Trim", parent);
         var mat = WorldKit.Mat("Trim");
         const float height = 0.12f, proud = 0.02f;
 
         foreach (var r in walls.GetComponentsInChildren<Renderer>())
         {
             Bounds b = r.bounds;
-            if (b.min.y > 0.05f) continue; // lintel above a doorway
+            if (b.min.y > floor + 0.05f) continue; // lintel above a doorway
 
             bool alongX = b.size.x > b.size.z;
             Vector3 size = alongX
                 ? new Vector3(b.size.x, height, b.size.z + 2f * proud)
                 : new Vector3(b.size.x + 2f * proud, height, b.size.z);
-            WorldKit.Box("Baseboard", "Wall", new Vector3(b.center.x, height / 2f, b.center.z), size, trim, mat);
+            WorldKit.Box("Baseboard", "Wall", new Vector3(b.center.x, floor + height / 2f, b.center.z), size, trim, mat);
         }
     }
 
@@ -262,6 +420,13 @@ public static class HouseGenerator
         new Prop("Bedroom Lamp", F, "lampRoundFloor", 8.5f, 19.4f, 0.35f, 1.6f, 0.35f, "Steel", yaw: 0f),
         new Prop("Hall Stool 1", F, "stoolBar", 9.55f, 7.6f, 0.4f, 0.7f, 0.4f, "Dark", yaw: 90f, back: true),
         new Prop("Hall Stool 2", F, "stoolBar", 9.55f, 8.3f, 0.4f, 0.7f, 0.4f, "Dark", yaw: 90f, back: true),
+
+        // study, upstairs (9..15, 7.4..20); the stairs come up at x 13..14.9, z 13.9
+        new Prop("Study Desk", F, "desk", 11f, 19.5f, 1.4f, 0.75f, 0.7f, "Wood", y0: Upper, yaw: 180f, back: true),
+        new Prop("Study Chair", C, "chairDesk", 11f, 18.5f, 0.5f, 0.9f, 0.5f, "Dark", y0: Upper, yaw: 0f),
+        new Prop("Study Bookshelf", F, "bookcaseOpen", 9.45f, 15.5f, 0.4f, 2f, 2f, "Wood", y0: Upper, yaw: 90f, back: true, row: true),
+        new Prop("Study Sofa", F, "loungeSofa", 9.6f, 11f, 1f, 0.85f, 2f, "Fabric", y0: Upper, yaw: 90f, back: true),
+        new Prop("Study Lamp", F, "lampRoundFloor", 9.6f, 8.6f, 0.35f, 1.6f, 0.35f, "Steel", y0: Upper, yaw: 0f),
     };
 
     // ---- Nature Kit decor ----------------------------------------------------------------------
@@ -270,12 +435,18 @@ public static class HouseGenerator
     struct Decor
     {
         public string name, surface;
-        public float x, z;
+        public float x, z, floor;
         public (string model, float height)[] layers;
 
         public Decor(string name, string surface, float x, float z, params (string model, float height)[] layers)
         {
-            this.name = name; this.surface = surface; this.x = x; this.z = z; this.layers = layers;
+            this.name = name; this.surface = surface; this.x = x; this.z = z; this.layers = layers; floor = 0f;
+        }
+
+        public Decor(string name, string surface, float x, float z, (string model, float height)[] layers, float floor)
+            : this(name, surface, x, z, layers)
+        {
+            this.floor = floor;
         }
     }
 
@@ -286,11 +457,14 @@ public static class HouseGenerator
     static readonly Decor[] DecorItems =
     {
         // hall
-        new Decor("Hall Plant 1", null, 14.4f, 10f, TallPlant),
-        new Decor("Hall Plant 2", null, 14.4f, 13f, BigPlant),
+        new Decor("Hall Plant 1", null, 14.4f, 3f, TallPlant),   // both moved to make room for the stairs
+        new Decor("Hall Plant 2", null, 14.4f, 14.7f, BigPlant),
         new Decor("Hall Plant 3", null, 9.6f, 10.6f, BigPlant),
         new Decor("Hall Plant 4", null, 12f, 19.3f, TallPlant),
         new Decor("Console Statue", "Console Table", 0f, 0f, ("statue_head", 0.35f)),
+
+        // study, upstairs
+        new Decor("Study Plant", null, 14.3f, 19.3f, TallPlant, Upper),
 
         // living room
         new Decor("Living Plant 1", null, 8.4f, 1f, BigPlant), // the tall one, pushed off the walls, stood in front of Living Armchair 2
@@ -316,7 +490,7 @@ public static class HouseGenerator
 
         foreach (var d in DecorItems)
         {
-            float x = d.x, z = d.z, y = 0f;
+            float x = d.x, z = d.z, y = d.floor;
             if (d.surface != null)
             {
                 var surface = props.Find(d.surface);
@@ -345,7 +519,7 @@ public static class HouseGenerator
             }
 
             if (!any) { Object.DestroyImmediate(holder); continue; }
-            if (d.surface == null) OffTheWalls(holder, props.parent.Find("Walls"));
+            if (d.surface == null) OffTheWalls(holder, props.parent.Find(d.floor > 0f ? "Upstairs/Upper Walls" : "Walls"));
 
             Bounds all = RenderBounds(holder);
             var box = holder.AddComponent<BoxCollider>();
@@ -374,6 +548,7 @@ public static class HouseGenerator
         { "Powder Toilet", "toilet" }, { "Powder Vanity", "sink" }, { "Ensuite Toilet", "toilet" }, { "Ensuite Vanity", "sink" },
         { "Ensuite Shower", "shower" }, { "Bed", "bed" }, { "Nightstand Left", "nightstand" }, { "Nightstand Right", "nightstand" },
         { "Wardrobe", "wardrobe" }, { "Dresser", "dresser" }, { "Desk", "desk" }, { "Bedroom Chair", "chair" },
+        { "Study Desk", "desk" }, { "Study Bookshelf", "bookshelf" }, { "Study Sofa", "sofa" },
         { "Console Statue", "statue" }, { "Cabinet Statue", "statue" }, { "Living Cactus", "cactus" },
     };
 
@@ -509,7 +684,8 @@ public static class HouseGenerator
         Vector3 back = Quaternion.Euler(0f, yaw + 180f, 0f) * Vector3.forward;
         Bounds b = box.bounds;
         float halfDepth = Mathf.Abs(back.x) > 0.5f ? b.extents.x : b.extents.z;
-        Vector3 from = new Vector3(b.center.x, Mathf.Clamp(b.center.y, 0.3f, 1.2f), b.center.z);
+        float floor = b.min.y >= Upper - 0.1f ? Upper : 0f;
+        Vector3 from = new Vector3(b.center.x, floor + Mathf.Clamp(b.center.y - floor, 0.3f, 1.2f), b.center.z);
 
         var hits = Physics.RaycastAll(from, back, halfDepth + 1f, ~0, QueryTriggerInteraction.Ignore);
         System.Array.Sort(hits, (x, y) => x.distance.CompareTo(y.distance));
@@ -709,6 +885,8 @@ public static class HouseGenerator
         WorldKit.AddLight(lights, "Bedroom", new Vector3(4.5f, 2.6f, 15f), 9f);
         WorldKit.AddLight(lights, "Ensuite", new Vector3(2f, 2.6f, 17.5f), 5f);
         WorldKit.AddLight(lights, "Hall", new Vector3(12f, 2.6f, 10f), 9f);
+        WorldKit.AddLight(lights, "Study", new Vector3(11.5f, Upper + 2.6f, 16.5f), 8f);
+        WorldKit.AddLight(lights, "Stairwell", new Vector3(12.5f, Upper + 2.6f, 10.5f), 8f);
         WorldKit.AddLight(lights, "Kitchen", new Vector3(19.5f, 2.6f, 7.5f), 10f);
         WorldKit.AddLight(lights, "Dining", new Vector3(21.5f, 2.6f, 17.5f), 6f);
         WorldKit.AddLight(lights, "Powder Room", new Vector3(17f, 2.6f, 17.5f), 5f);

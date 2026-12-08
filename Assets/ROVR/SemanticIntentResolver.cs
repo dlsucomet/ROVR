@@ -379,6 +379,10 @@ Command: go to the lamp (no lamp in the visible objects list)
                 return;
             }
 
+            // "Go upstairs", "walk down the stairs": the engine knows where the House's stairs are.
+            var floorWords = FloorWords.Match(QuickCommands.Normalize(utterance));
+            if (floorWords.Success && TakeStairs(floorWords.Groups["up"].Success)) return;
+
             // "Turn around more", "turn a bit more", "keep turning": a little further the same way as the last
             // turn, not another 180 (a pilot said "turn around more" after "turn right a little" and got 180).
             var moreTurn = MoreTurn(utterance);
@@ -507,6 +511,36 @@ Command: go to the lamp (no lamp in the visible objects list)
             lastCommandTime = Time.time;
             pendingClarification = null;
             controller.Execute(command);
+        }
+
+        static readonly System.Text.RegularExpressions.Regex FloorWords = new System.Text.RegularExpressions.Regex(
+            @"^(?:(?:go|walk|move|head|climb|come|run|take me|bring me)(?: back)? )?(?:(?<up>upstairs|up the (?:stairs|steps)|(?:up )?to the (?:second|upper|top) floor)|downstairs|down the (?:stairs|steps)|(?:down )?to the (?:first|ground|lower) floor)$");
+
+        // Walks the stairs to the other floor. False outside the House (the LLM then reads the sentence).
+        bool TakeStairs(bool up)
+        {
+            if (!HouseRooms.TryStairs(transform.position, up, out Vector3 point, out Vector3 face)) return false;
+            requestId++;
+            IsThinking = false;
+            NextIsCutOff = false;
+            ClearChoice();
+            pendingClarification = null;
+            if (Mathf.Abs(transform.position.y - point.y) < 0.15f)
+            {
+                OnStatus?.Invoke(up ? "You're already upstairs." : "You're already downstairs.");
+                return true;
+            }
+            var command = new NavigationCommand
+            {
+                steps = new[] { new NavigationStep { action = ActionType.GoTo, direction = DirectionType.Forward, condition = string.Empty, point = point, faceTowards = face } },
+                summary = up ? "Going upstairs" : "Going downstairs"
+            };
+            OnCommandResolved?.Invoke(command);
+            lastCommand = command;
+            lastOutcome = null;
+            lastCommandTime = Time.time;
+            controller.Execute(command);
+            return true;
         }
 
         // Undoes the last command: stops what's running, then turns round, walks back and faces the way the

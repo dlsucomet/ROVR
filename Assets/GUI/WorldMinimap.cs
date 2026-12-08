@@ -61,6 +61,7 @@ public class WorldMinimap : MonoBehaviour
     class Map
     {
         public string world;
+        public int level;               // the House has a map per floor (HouseRooms.LevelAt)
         public Transform root;
         public Rect area;               // the mapped part of the world (x, z), in metres
         public float pixelsPerMetre;
@@ -104,6 +105,7 @@ public class WorldMinimap : MonoBehaviour
         BuildPanel();
         AddMap("Maze");
         AddMap("House");
+        AddMap("House", 1);
         if (_maps.Count == 0) { enabled = false; Destroy(_canvasObject); return; }
         _offset = startOffset;
         _lastBodyYaw = player.eulerAngles.y;
@@ -182,7 +184,7 @@ public class WorldMinimap : MonoBehaviour
         _grab.selectExited.AddListener(_ => Placed());
     }
 
-    void AddMap(string world)
+    void AddMap(string world, int level = 0)
     {
         var go = GameObject.Find(world);
         if (go == null || go.transform.parent != null) return;
@@ -190,6 +192,11 @@ public class WorldMinimap : MonoBehaviour
         bool house = world == "House";
 
         var colliders = root.GetComponentsInChildren<Collider>();
+        if (house)
+        {
+            float split = root.position.y + HouseRooms.UpperFloor - 0.3f; // below it: the ground floor's things
+            colliders = System.Array.FindAll(colliders, c => c.name == "Stairs" || (c.bounds.min.y >= split ? 1 : 0) == level);
+        }
         Bounds all = default;
         bool any = false;
         foreach (var c in colliders)
@@ -199,7 +206,7 @@ public class WorldMinimap : MonoBehaviour
         }
         if (!any) { Debug.LogWarning("[ROVR] Minimap: no walls found under " + world + "."); return; }
 
-        var map = new Map { world = world, root = root };
+        var map = new Map { world = world, root = root, level = level };
         map.area = Rect.MinMaxRect(all.min.x - Margin, all.min.z - Margin, all.max.x + Margin, all.max.z + Margin);
         int w = Mathf.CeilToInt(map.area.width * PixelsPerMetre), h = Mathf.CeilToInt(map.area.height * PixelsPerMetre);
         var tex = new Texture2D(w, h, TextureFormat.RGBA32, false) { filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp };
@@ -207,6 +214,8 @@ public class WorldMinimap : MonoBehaviour
         for (int i = 0; i < pixels.Length; i++) pixels[i] = Floor;
 
         // Furniture first (faint), walls over it, doorways and pads last.
+        foreach (var c in colliders)
+            if (house && c.name == "Stairs") FillSteps(pixels, w, h, map.area, c.bounds);
         if (house)
             foreach (var c in colliders)
                 if (!c.isTrigger && (c.CompareTag("Furniture") || c.CompareTag("Chair")) && c.bounds.size.y < 2.6f)
@@ -216,6 +225,7 @@ public class WorldMinimap : MonoBehaviour
                 Fill(pixels, w, h, map.area, c.bounds, house ? HouseWall : Hedge, house ? 0.05f : 0.25f);
         foreach (var t in root.GetComponentsInChildren<Transform>())
         {
+            if (level > 0) break; // no doors upstairs
             if (t.CompareTag("Door") && t.TryGetComponent(out Collider door) && door.isTrigger)
                 Fill(pixels, w, h, map.area, door.bounds, Doorway, 0.15f);
             else if (t.CompareTag("Goal"))
@@ -249,6 +259,7 @@ public class WorldMinimap : MonoBehaviour
             map.roomHighlight.SetSiblingIndex(1);
             foreach (var room in HouseRooms.Rooms)
             {
+                if (room.level != level) continue;
                 Vector3 c = root.TransformPoint(new Vector3(room.area.center.x, 0f, room.area.center.y));
                 var label = NewText("Room " + room.name, content, onTop, 13, TextAnchor.MiddleCenter);
                 label.text = room.name.Replace("bedroom bathroom", "bath").Replace("guest bathroom", "guest bath");
@@ -268,18 +279,23 @@ public class WorldMinimap : MonoBehaviour
     {
         Vector3 p = player.position;
         Map now = null;
+        int level = HouseRooms.LevelAt(_head.position);
         foreach (var m in _maps)
-            if (p.x > m.area.xMin - ShowWithin && p.x < m.area.xMax + ShowWithin && p.z > m.area.yMin - ShowWithin && p.z < m.area.yMax + ShowWithin)
+            if (m.level == level && p.x > m.area.xMin - ShowWithin && p.x < m.area.xMax + ShowWithin && p.z > m.area.yMin - ShowWithin && p.z < m.area.yMax + ShowWithin)
             { now = m; break; }
 
         if (now != _shown)
         {
+            bool sameWorld = _shown != null && now != null && _shown.world == now.world; // only changed floors
             if (_shown != null) _shown.content.SetActive(false);
             _shown = now;
             _canvasObject.SetActive(now != null);
             if (now != null)
             {
                 now.content.SetActive(true);
+            }
+            if (now != null && !sameWorld)
+            {
                 _title.text = now.world == "House" ? "House" : "Maze";
                 // A new world: back in the lower left of the view.
                 _offset = startOffset;
@@ -427,6 +443,13 @@ public class WorldMinimap : MonoBehaviour
     static Vector2 MapPoint(Map map, Vector3 world)
     {
         return new Vector2(world.x - map.area.center.x, world.z - map.area.center.y) * map.pixelsPerMetre;
+    }
+
+    // The stairs, as stripes across the way they climb (north).
+    static void FillSteps(Color32[] pixels, int w, int h, Rect area, Bounds b)
+    {
+        for (float z = b.min.z; z < b.max.z - 0.2f; z += 0.8f)
+            Fill(pixels, w, h, area, new Bounds(new Vector3(b.center.x, 0f, z + 0.2f), new Vector3(b.size.x, 0f, 0.3f)), Furniture, 0f);
     }
 
     static void Fill(Color32[] pixels, int w, int h, Rect area, Bounds b, Color color, float grow)

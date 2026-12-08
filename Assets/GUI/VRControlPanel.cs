@@ -208,6 +208,7 @@ public class VRControlPanel : MonoBehaviour
         _bButton.button = ControllerButton.Which.Secondary;
         _bButton.OnShortPress += OnBPress;
         _bButton.OnLongPress += OnBPress;
+        _bButton.OnDown += OnBDown; // Manual: jump
 
         TurnOffRigLocomotion();
 
@@ -1011,6 +1012,13 @@ public class VRControlPanel : MonoBehaviour
     // B: the command is cancelled. Movement stops at once, speech not yet acted on is thrown away (the
     // sentence being spoken, anything with Whisper or the LLM), and any question is dropped. The mic stays
     // as it is: muting is a separate thing.
+    // In Manual, B jumps, as it's pressed (the sticks still steer in the air). ROVR has "jump".
+    private void OnBDown()
+    {
+        if (CardShown || condition != StudyCondition.Manual || _manual == null || !_manual.enabled) return;
+        _gravity.Jump();
+    }
+
     private void OnBPress()
     {
         if (CardShown || condition != StudyCondition.ROVR) return;
@@ -1382,7 +1390,7 @@ public class VRControlPanel : MonoBehaviour
         _transcript = null;
         if (_bridge != null) _bridge.OnChanged -= OnBridgeChanged;
         if (_aButton != null) { _aButton.OnShortPress -= OnAShortPress; _aButton.OnLongPress -= TogglePanel; }
-        if (_bButton != null) { _bButton.OnShortPress -= OnBPress; _bButton.OnLongPress -= OnBPress; }
+        if (_bButton != null) { _bButton.OnShortPress -= OnBPress; _bButton.OnLongPress -= OnBPress; _bButton.OnDown -= OnBDown; }
 
         if (_resolver != null)
         {

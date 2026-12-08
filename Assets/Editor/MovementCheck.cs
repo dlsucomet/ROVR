@@ -27,6 +27,7 @@
 //   - the voice test shows its phrase and moves nothing;
 //   - the practice area: "go to the tree" goes round the rock; "on my right" in answer to "where is it?" turns to
 //     find the tree, then goes to it.
+// And the second floor: up and down the stairs by voice and stick, the rails, "jump".
 // Results: the Console, and Logs/MovementCheck/results.txt. RunBatch quits with 0 if everything passed, 1 if not.
 using System;
 using System.Collections.Generic;
@@ -452,6 +453,70 @@ public static class MovementCheck
               $"\"go through the door\" ends in the hall, past the doorway ({last}, {HouseRooms.RoomAt(body.position)}, x {inHouse.x:F2})");
         Check(Mathf.Abs(Mathf.DeltaAngle(house.eulerAngles.y + 90f, Yaw(head))) < 15f, $"facing on ({Mathf.DeltaAngle(house.eulerAngles.y + 90f, Yaw(head)):F0} degrees off)");
         Check(gravity.IsGrounded, "still on the floor at the end");
+
+        // ---- The second floor: up the stairs by voice and by stick, never through the rails, and back down
+        float radius = body.GetComponent<CharacterController>().radius;
+        panel.PlaceAt(house.TransformPoint(new Vector3(12f, 0f, 4f)), house.eulerAngles.y, "House", "movement check");
+        yield return 1f;
+        resolver.SubmitUtterance("go upstairs");
+        for (int i = 0; i < 600 && (nav.IsBusy || i == 0); i++) yield return 0.05f;
+        Check(last == CommandOutcome.Completed && Mathf.Abs(house.InverseTransformPoint(body.position).y - HouseRooms.UpperFloor) < 0.12f && HouseRooms.RoomAt(body.position) == "study",
+              $"\"go upstairs\" ends in the study ({last}, {house.InverseTransformPoint(body.position)}, {HouseRooms.RoomAt(body.position)})");
+        resolver.SubmitUtterance("get me out of this room");
+        for (int i = 0; i < 600 && (nav.IsBusy || i == 0); i++) yield return 0.05f;
+        Check(last == CommandOutcome.Completed && Mathf.Abs(house.InverseTransformPoint(body.position).y) < 0.12f && HouseRooms.RoomAt(body.position) == "hall",
+              $"and \"get me out of this room\" comes back down ({last}, {house.InverseTransformPoint(body.position)})");
+
+        panel.PlaceAt(house.TransformPoint(new Vector3(13.95f, 0f, 6.5f)), house.eulerAngles.y, "House", "movement check");
+        yield return 1f;
+        resolver.SubmitUtterance("move forward 9 meters");
+        bool dipped = false;
+        float lastY = body.position.y;
+        for (int i = 0; i < 400 && (nav.IsBusy || i == 0); i++)
+        {
+            dipped |= body.position.y < lastY - 0.05f;
+            lastY = body.position.y;
+            yield return 0.02f;
+        }
+        Check(last == CommandOutcome.Completed && !dipped && Mathf.Abs(body.position.y - house.position.y - HouseRooms.UpperFloor) < 0.12f,
+              $"a plain \"move forward\" walks up the ramp smoothly ({last}, y {body.position.y:F2}, dipped {dipped})");
+        resolver.SubmitUtterance("move back 9 meters");
+        yield return 0.3f;
+        bool floated = false;
+        for (int i = 0; i < 400 && nav.IsBusy; i++) { floated |= !gravity.IsGrounded; yield return 0.02f; }
+        Check(last == CommandOutcome.Completed && !floated && Mathf.Abs(body.position.y - house.position.y) < 0.12f,
+              $"and down it, on the ground all the way ({last}, y {body.position.y:F2}, left the ground {floated})");
+
+        var sticks = body.GetComponent<ManualLocomotion>();
+        bool sticksOn = sticks.enabled;
+        sticks.SimulatedTurn = Vector2.zero;
+        sticks.enabled = true;
+        panel.PlaceAt(house.TransformPoint(new Vector3(13.95f, 0f, 6.5f)), house.eulerAngles.y, "House", "movement check");
+        yield return 1f;
+        sticks.SimulatedMove = Vector2.up;
+        yield return 2.6f;
+        sticks.SimulatedMove = Vector2.left; // partway up: into the rail, jumping at it
+        for (int i = 0; i < 15; i++) { gravity.Jump(); yield return 0.2f; }
+        Vector3 onStairs = house.InverseTransformPoint(body.position);
+        Check(onStairs.x > 13.4f && onStairs.y > 0.5f, $"partway up, the rail holds against walking and jumping into it ({onStairs})");
+        sticks.SimulatedMove = Vector2.up;
+        yield return 3f;
+        sticks.SimulatedMove = Vector2.zero;
+        yield return 1f;
+        Check(Mathf.Abs(house.InverseTransformPoint(body.position).y - HouseRooms.UpperFloor) < 0.12f, $"the stick walks up too ({house.InverseTransformPoint(body.position)})");
+        sticks.SimulatedMove = sticks.SimulatedTurn = null;
+        sticks.enabled = sticksOn;
+        RoutePlanner.Clear();
+        var downRoute = new List<Vector3>();
+        Check(bed != null && RoutePlanner.TryRouteTo(bed, body.position, radius, nav.stopGap, downRoute) && downRoute[downRoute.Count - 1].y < house.position.y + 0.5f,
+              $"a route planned upstairs to the bed goes down to it ({downRoute.Count} corners)");
+
+        panel.PlaceAt(house.TransformPoint(new Vector3(12f, 0f, 4f)), house.eulerAngles.y, "House", "movement check");
+        yield return 1f;
+        float jumpFrom = body.position.y, jumpTop = 0f;
+        resolver.SubmitUtterance("jump");
+        for (int i = 0; i < 100 && (nav.IsBusy || i == 0); i++) { jumpTop = Mathf.Max(jumpTop, body.position.y - jumpFrom); yield return 0.02f; }
+        Check(jumpTop > 0.4f && gravity.IsGrounded && Mathf.Abs(body.position.y - jumpFrom) < 0.1f, $"\"jump\" jumps {jumpTop:F2} m and gravity brings the body back down");
 
         // ---- The voice test: the phrase shows, nothing moves
         var session = panel.GetComponent<StudySession>();
